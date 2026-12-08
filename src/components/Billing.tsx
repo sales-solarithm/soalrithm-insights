@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   LayoutGrid,
   FileEdit,
@@ -64,7 +64,8 @@ import {
   roundCurrency,
   determineClientGSTRule,
   ClientGSTRule,
-  compareInvoicesDateDesc
+  compareInvoicesDateDesc,
+  isInvoiceGST
 } from '@/src/lib/invoicePdfEngine';
 import { useBillingState, blankInvoice, blankLineItem } from '@/src/lib/useBillingState';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
@@ -202,20 +203,70 @@ export default function BillingModule({
   // Search & Filter states
   const [historySearch, setHistorySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED'>('all');
+  const [invoiceTypeFilter, setInvoiceTypeFilter] = useState<'all' | 'gst' | 'non_gst'>('all');
+  const [salesPersonFilter, setSalesPersonFilter] = useState<string>('all');
   const [historyCurrentPage, setHistoryCurrentPage] = useState<number>(1);
   const HISTORY_PAGE_SIZE = 10;
 
-  // Reset page when search or status filter changes
+  // Reset page when search, status, type, or sales person filter changes
   useEffect(() => {
     setHistoryCurrentPage(1);
-  }, [historySearch, statusFilter]);
+  }, [historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter]);
+
+  // Helper to resolve sales person representation for any invoice
+  const getInvoiceSalesPerson = useCallback((inv: InvoiceData): string => {
+    if (inv.salesPersonEmail && inv.salesPersonEmail.trim()) return inv.salesPersonEmail.trim();
+    if ((inv as any).salesPersonName && (inv as any).salesPersonName.trim()) return (inv as any).salesPersonName.trim();
+    if (inv.client?.salesPersonEmail && inv.client.salesPersonEmail.trim()) return inv.client.salesPersonEmail.trim();
+    if ((inv.client as any)?.salesPersonName && (inv.client as any).salesPersonName.trim()) return (inv.client as any).salesPersonName.trim();
+    if (inv.clientId) {
+      const matched = externalClients.find((c) => c.id === inv.clientId || c.clientId === inv.clientId);
+      const sp = matched?.salesPersonEmail || matched?.salesEmail || matched?.assignedSales || matched?.salesPersonName;
+      if (sp && String(sp).trim()) return String(sp).trim();
+    }
+    return '';
+  }, [externalClients]);
+
+  // Unique Sales Persons across invoices and clients
+  const uniqueSalesPersons = useMemo(() => {
+    const set = new Set<string>();
+    invoices.forEach((inv) => {
+      const sp = getInvoiceSalesPerson(inv);
+      if (sp) set.add(sp);
+    });
+    externalClients.forEach((c) => {
+      const sp = c.salesPersonEmail || c.salesEmail || c.assignedSales || c.salesPersonName;
+      if (sp && typeof sp === 'string' && sp.trim()) {
+        set.add(sp.trim());
+      }
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [invoices, externalClients, getInvoiceSalesPerson]);
+
+  // Invoice Partition Stream Counts
+  const invoiceTypeCounts = useMemo(() => {
+    let gst = 0;
+    let nonGst = 0;
+    invoices.forEach((inv) => {
+      if (isInvoiceGST(inv)) {
+        gst++;
+      } else {
+        nonGst++;
+      }
+    });
+    return {
+      all: invoices.length,
+      gst,
+      nonGst
+    };
+  }, [invoices]);
 
   // Chronologically sorted recent invoices (latest date first)
   const recentInvoices = useMemo(() => {
     return [...invoices].sort(compareInvoicesDateDesc).slice(0, 8);
   }, [invoices]);
 
-  // Chronologically sorted & filtered history invoices
+  // Chronologically sorted & filtered history invoices with dual-stream partitioning & sales rep filtering
   const filteredHistoryInvoices = useMemo(() => {
     const q = historySearch.toLowerCase().trim();
     return invoices
@@ -223,10 +274,19 @@ export default function BillingModule({
         const matchSearch = !q || inv.invNo?.toLowerCase().includes(q) || inv.client?.name?.toLowerCase().includes(q);
         const canonical = canonicalInvoiceStatus(inv.status);
         const matchStatus = statusFilter === 'all' || canonical === statusFilter;
-        return matchSearch && matchStatus;
+        const isGst = isInvoiceGST(inv);
+        const matchType =
+          invoiceTypeFilter === 'all' ||
+          (invoiceTypeFilter === 'gst' && isGst) ||
+          (invoiceTypeFilter === 'non_gst' && !isGst);
+
+        const sp = getInvoiceSalesPerson(inv).toLowerCase();
+        const matchSales = salesPersonFilter === 'all' || sp === salesPersonFilter.toLowerCase();
+
+        return matchSearch && matchStatus && matchType && matchSales;
       })
       .sort(compareInvoicesDateDesc);
-  }, [invoices, historySearch, statusFilter]);
+  }, [invoices, historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson]);
 
   // Format helper for YYYY-MM -> Human Readable (e.g. '2026-09' -> 'September 2026')
   const formatMonthDisplay = (ym: string): string => {
@@ -268,6 +328,9 @@ export default function BillingModule({
 
   // Settings local form state
   const [settingsForm, setSettingsForm] = useState<InvoiceSettings>(settings);
+  useEffect(() => {
+    setSettingsForm(settings);
+  }, [settings]);
 
   // Available project months for quick selection chips
   const availableProjectMonths = useMemo(() => {
@@ -539,6 +602,38 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
   // Handler for Client-Specific "Apply GST" Toggle
   const handleToggleGST = (enabled: boolean) => {
     setApplyGST(enabled);
+
+    const targetBank = enabled
+      ? (companySettings.gstBank || companySettings.bank)
+      : (companySettings.nonGstBank || companySettings.bank);
+
+    const effectiveBank = {
+      name: (targetBank?.name || '').trim(),
+      acc: (targetBank?.acc || '').trim(),
+      accName: (targetBank?.accName || '').trim(),
+      ifsc: (targetBank?.ifsc || '').toUpperCase().trim(),
+      upi: (targetBank?.upi || '').trim(),
+      branch: (targetBank?.branch || '').trim()
+    };
+
+    // Auto-populate sequence number ONLY if current invoice is explicitly a new draft
+    let nextInvNo = currentInvoice.invNo;
+    if (currentInvoice._isNew) {
+      const isDefaultSequence =
+        !nextInvNo ||
+        nextInvNo === settings.nextGstInvNo ||
+        nextInvNo === settings.nextInvNo ||
+        nextInvNo === settings.nextNonGstInvNo ||
+        nextInvNo.startsWith('IN-') ||
+        nextInvNo.startsWith('BILL-');
+
+      if (isDefaultSequence) {
+        nextInvNo = enabled
+          ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+          : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
+      }
+    }
+
     if (!enabled) {
       // Non-GST invoice: force tax percentages to 0
       const nextTotals = calculateInvoiceTotals(
@@ -550,6 +645,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       );
       setCurrentInvoice((prev) => ({
         ...prev,
+        isGstInvoice: false,
+        invNo: nextInvNo,
+        bank: effectiveBank,
         cgst: 0,
         sgst: 0,
         igst: 0,
@@ -567,6 +665,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       );
       setCurrentInvoice((prev) => ({
         ...prev,
+        isGstInvoice: true,
+        invNo: nextInvNo,
+        bank: effectiveBank,
         cgst: gstRule.cgst,
         sgst: gstRule.sgst,
         igst: gstRule.igst,
@@ -594,49 +695,63 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     { id: 'settings', label: 'Settings', icon: Settings }
   ];
 
-  // Live synchronization: ensure currentInvoice.bank automatically refreshes with authoritative companySettings.bank
+  // Live synchronization: ensure currentInvoice.bank automatically refreshes with authoritative companySettings dual bank
   useEffect(() => {
-    if (companySettings?.bank && currentInvoice) {
-      const liveBank = {
-        name: (companySettings.bank.name || currentInvoice.bank?.name || '').trim(),
-        acc: (companySettings.bank.acc || currentInvoice.bank?.acc || '').trim(),
-        accName: (companySettings.bank.accName || currentInvoice.bank?.accName || '').trim(),
-        ifsc: (companySettings.bank.ifsc || currentInvoice.bank?.ifsc || '').toUpperCase().trim(),
-        upi: (companySettings.bank.upi || currentInvoice.bank?.upi || '').trim(),
-        branch: (companySettings.bank.branch || currentInvoice.bank?.branch || '').trim()
-      };
+    if (companySettings && currentInvoice) {
+      const isGst = isInvoiceGST(currentInvoice);
+      const targetCompBank = isGst
+        ? (companySettings.gstBank || companySettings.bank)
+        : (companySettings.nonGstBank || companySettings.bank);
 
-      const isDifferent =
-        (currentInvoice.bank?.name || '').trim() !== liveBank.name ||
-        (currentInvoice.bank?.acc || '').trim() !== liveBank.acc ||
-        (currentInvoice.bank?.accName || '').trim() !== liveBank.accName ||
-        (currentInvoice.bank?.ifsc || '').toUpperCase().trim() !== liveBank.ifsc ||
-        (currentInvoice.bank?.upi || '').trim() !== liveBank.upi ||
-        (currentInvoice.bank?.branch || '').trim() !== liveBank.branch;
+      if (targetCompBank) {
+        const liveBank = {
+          name: (targetCompBank.name || currentInvoice.bank?.name || '').trim(),
+          acc: (targetCompBank.acc || currentInvoice.bank?.acc || '').trim(),
+          accName: (targetCompBank.accName || currentInvoice.bank?.accName || '').trim(),
+          ifsc: (targetCompBank.ifsc || currentInvoice.bank?.ifsc || '').toUpperCase().trim(),
+          upi: (targetCompBank.upi || currentInvoice.bank?.upi || '').trim(),
+          branch: (targetCompBank.branch || currentInvoice.bank?.branch || '').trim()
+        };
 
-      if (isDifferent) {
-        setCurrentInvoice((prev) => ({
-          ...prev,
-          bank: liveBank
-        }));
+        const isDifferent =
+          (currentInvoice.bank?.name || '').trim() !== liveBank.name ||
+          (currentInvoice.bank?.acc || '').trim() !== liveBank.acc ||
+          (currentInvoice.bank?.accName || '').trim() !== liveBank.accName ||
+          (currentInvoice.bank?.ifsc || '').toUpperCase().trim() !== liveBank.ifsc ||
+          (currentInvoice.bank?.upi || '').trim() !== liveBank.upi ||
+          (currentInvoice.bank?.branch || '').trim() !== liveBank.branch;
+
+        if (isDifferent) {
+          setCurrentInvoice((prev) => ({
+            ...prev,
+            bank: liveBank
+          }));
+        }
       }
     }
-  }, [companySettings?.bank, currentInvoice.id]);
+  }, [companySettings?.gstBank, companySettings?.nonGstBank, companySettings?.bank, currentInvoice.id, currentInvoice.isGstInvoice, currentInvoice.invNo]);
 
   // Prepare & open preview
   const handleOpenPreview = async (invData?: InvoiceData) => {
+    const targetInv = invData || currentInvoice;
+    const isGst = isInvoiceGST(targetInv);
+    const targetCompBank = isGst
+      ? (companySettings.gstBank || companySettings.bank)
+      : (companySettings.nonGstBank || companySettings.bank);
+
     // Authoritative bank details from companySettings
     const effectiveBank = {
-      name: (companySettings.bank?.name || (invData || currentInvoice).bank?.name || '').trim(),
-      acc: (companySettings.bank?.acc || (invData || currentInvoice).bank?.acc || '').trim(),
-      accName: (companySettings.bank?.accName || (invData || currentInvoice).bank?.accName || '').trim(),
-      ifsc: (companySettings.bank?.ifsc || (invData || currentInvoice).bank?.ifsc || '').toUpperCase().trim(),
-      upi: (companySettings.bank?.upi || (invData || currentInvoice).bank?.upi || '').trim(),
-      branch: (companySettings.bank?.branch || (invData || currentInvoice).bank?.branch || '').trim()
+      name: (targetCompBank?.name || targetInv.bank?.name || '').trim(),
+      acc: (targetCompBank?.acc || targetInv.bank?.acc || '').trim(),
+      accName: (targetCompBank?.accName || targetInv.bank?.accName || '').trim(),
+      ifsc: (targetCompBank?.ifsc || targetInv.bank?.ifsc || '').toUpperCase().trim(),
+      upi: (targetCompBank?.upi || targetInv.bank?.upi || '').trim(),
+      branch: (targetCompBank?.branch || targetInv.bank?.branch || '').trim()
     };
 
     const dataToPreview: InvoiceData = {
-      ...(invData || currentInvoice),
+      ...targetInv,
+      isGstInvoice: isGst,
       bank: effectiveBank,
       totals: invData?.totals || currentTotals
     };
@@ -684,17 +799,23 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     if (!previewInvoiceData) return;
     setIsPdfExporting(true);
     try {
+      const isGst = isInvoiceGST(previewInvoiceData);
+      const targetCompBank = isGst
+        ? (companySettings.gstBank || companySettings.bank)
+        : (companySettings.nonGstBank || companySettings.bank);
+
       const effectiveBank = {
-        name: (companySettings.bank?.name || previewInvoiceData.bank?.name || '').trim(),
-        acc: (companySettings.bank?.acc || previewInvoiceData.bank?.acc || '').trim(),
-        accName: (companySettings.bank?.accName || previewInvoiceData.bank?.accName || '').trim(),
-        ifsc: (companySettings.bank?.ifsc || previewInvoiceData.bank?.ifsc || '').toUpperCase().trim(),
-        upi: (companySettings.bank?.upi || previewInvoiceData.bank?.upi || '').trim(),
-        branch: (companySettings.bank?.branch || previewInvoiceData.bank?.branch || '').trim()
+        name: (targetCompBank?.name || previewInvoiceData.bank?.name || '').trim(),
+        acc: (targetCompBank?.acc || previewInvoiceData.bank?.acc || '').trim(),
+        accName: (targetCompBank?.accName || previewInvoiceData.bank?.accName || '').trim(),
+        ifsc: (targetCompBank?.ifsc || previewInvoiceData.bank?.ifsc || '').toUpperCase().trim(),
+        upi: (targetCompBank?.upi || previewInvoiceData.bank?.upi || '').trim(),
+        branch: (targetCompBank?.branch || previewInvoiceData.bank?.branch || '').trim()
       };
 
       const refreshedData: InvoiceData = {
         ...previewInvoiceData,
+        isGstInvoice: isGst,
         bank: effectiveBank
       };
 
@@ -1406,7 +1527,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
         <div className="flex items-center space-x-3">
           <button
             onClick={() => {
-              startNewInvoice();
+              startNewInvoice(applyGST);
               setActiveBillingTab('invoice');
             }}
             className="flex items-center space-x-2 px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#f2c94c] text-black text-xs font-bold shadow-md shadow-[#D4AF37]/20 transition-colors"
@@ -1512,53 +1633,68 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-[#333333]">
-                    {recentInvoices.map((inv) => (
-                      <tr key={inv.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
-                        <td className="py-3.5 px-4 font-semibold text-[#D4AF37]">{inv.invNo}</td>
-                        <td className="py-3.5 px-4 text-gray-800 dark:text-gray-200">{inv.client?.name || '—'}</td>
-                        <td className="py-3.5 px-4 text-gray-500 dark:text-gray-400">{fmtDateDisplay(inv.invDate)}</td>
-                        <td className="py-3.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                          {fmtINR(inv.totals?.payable ?? 0)}
-                        </td>
-                        <td className="py-3.5 px-4 text-center">
-                          <div className="relative inline-block">
-                            <select
-                              value={canonicalInvoiceStatus(inv.status)}
-                              onChange={(e) => handleStatusChange(inv, e.target.value)}
-                              className="text-xs font-semibold px-2.5 py-1 rounded-lg border bg-gray-50 dark:bg-[#1A1A1A] border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none focus:border-[#D4AF37]"
+                    {recentInvoices.map((inv) => {
+                      const isGst = isInvoiceGST(inv);
+                      return (
+                        <tr key={inv.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
+                          <td className="py-3.5 px-4 font-semibold">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[#D4AF37]">{inv.invNo}</span>
+                              {isGst ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide uppercase bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                                  GST Tax
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                  Non-GST
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-gray-800 dark:text-gray-200">{inv.client?.name || '—'}</td>
+                          <td className="py-3.5 px-4 text-gray-500 dark:text-gray-400">{fmtDateDisplay(inv.invDate)}</td>
+                          <td className="py-3.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                            {fmtINR(inv.totals?.payable ?? 0)}
+                          </td>
+                          <td className="py-3.5 px-4 text-center">
+                            <div className="relative inline-block">
+                              <select
+                                value={canonicalInvoiceStatus(inv.status)}
+                                onChange={(e) => handleStatusChange(inv, e.target.value)}
+                                className="text-xs font-semibold px-2.5 py-1 rounded-lg border bg-gray-50 dark:bg-[#1A1A1A] border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none focus:border-[#D4AF37]"
+                              >
+                                <option value="PENDING" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PENDING</option>
+                                <option value="PARTIALLY_PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PARTIALLY PAID</option>
+                                <option value="PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PAID</option>
+                                <option value="CANCELLED" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">CANCELLED</option>
+                              </select>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right space-x-2">
+                            <button
+                              onClick={() => {
+                                const loaded = loadInvoice(inv.id);
+                                if (loaded) {
+                                  setApplyGST(isInvoiceGST(loaded));
+                                }
+                                setActiveBillingTab('invoice');
+                              }}
+                              className="px-3 py-1.5 text-xs rounded-lg bg-gray-100 dark:bg-[#2A2A2A] hover:bg-gray-200 dark:hover:bg-[#333333] text-[#D4AF37] border border-gray-300 dark:border-[#333333] font-medium cursor-pointer"
                             >
-                              <option value="PENDING" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PENDING</option>
-                              <option value="PARTIALLY_PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PARTIALLY PAID</option>
-                              <option value="PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PAID</option>
-                              <option value="CANCELLED" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">CANCELLED</option>
-                            </select>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-right space-x-2">
-                          <button
-                            onClick={() => {
-                              const loaded = loadInvoice(inv.id);
-                              if (loaded) {
-                                const hasTax = Boolean(loaded.cgst > 0 || loaded.sgst > 0 || loaded.igst > 0 || (loaded.totals && loaded.totals.totalGST > 0));
-                                setApplyGST(hasTax);
-                              }
-                              setActiveBillingTab('invoice');
-                            }}
-                            className="px-3 py-1.5 text-xs rounded-lg bg-gray-100 dark:bg-[#2A2A2A] hover:bg-gray-200 dark:hover:bg-[#333333] text-[#D4AF37] border border-gray-300 dark:border-[#333333] font-medium cursor-pointer"
-                          >
-                            Open
-                          </button>
-                          <button
-                            onClick={() => handleDeleteInvoice(inv)}
-                            title="Delete Invoice"
-                            aria-label={`Delete Invoice ${inv.invNo}`}
-                            className="px-2.5 py-1.5 text-xs rounded-lg bg-gray-100 dark:bg-[#2A2A2A] hover:bg-gray-200 dark:hover:bg-[#333333] text-gray-500 hover:text-rose-500 dark:text-gray-400 dark:hover:text-rose-500 border border-gray-300 dark:border-[#333333] transition-colors inline-flex items-center justify-center cursor-pointer align-middle"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                              Open
+                            </button>
+                            <button
+                              onClick={() => handleDeleteInvoice(inv)}
+                              title="Delete Invoice"
+                              aria-label={`Delete Invoice ${inv.invNo}`}
+                              className="px-2.5 py-1.5 text-xs rounded-lg bg-gray-100 dark:bg-[#2A2A2A] hover:bg-gray-200 dark:hover:bg-[#333333] text-gray-500 hover:text-rose-500 dark:text-gray-400 dark:hover:text-rose-500 border border-gray-300 dark:border-[#333333] transition-colors inline-flex items-center justify-center cursor-pointer align-middle"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1587,7 +1723,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => {
-                  startNewInvoice();
+                  startNewInvoice(applyGST);
                   showToast('Started fresh draft');
                 }}
                 className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-gray-100 dark:bg-[#2A2A2A] text-gray-800 dark:text-gray-200 border border-gray-300 dark:border-[#444444]"
@@ -1619,7 +1755,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl p-4 shadow-sm transition-colors">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Invoice Number *</label>
+                <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">
+                  {applyGST ? 'Invoice Number (GST) *' : 'Bill Number (Non-GST) *'}
+                </label>
                 <input
                   type="text"
                   value={currentInvoice.invNo}
@@ -1631,7 +1769,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 />
               </div>
               <div>
-                <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Invoice Date *</label>
+                <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">
+                  {applyGST ? 'Invoice Date *' : 'Bill Date *'}
+                </label>
                 <input
                   type="date"
                   value={currentInvoice.invDate}
@@ -2108,12 +2248,18 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                         ? 'Intra-State: CGST (9%) + SGST (9%) applied'
                         : 'Inter-State: IGST (18%) applied'}
                     </div>
+                    <div className="text-[10px] opacity-75 mt-1.5 pt-1.5 border-t border-current/20">
+                      Settlement Bank: <strong className="font-bold">{companySettings.gstBank?.name || companySettings.bank?.name || 'Bank of Baroda'}</strong> ({companySettings.gstBank?.branch || companySettings.bank?.branch || 'Kamrej'})
+                    </div>
                   </div>
                 ) : (
-                  <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs mb-3">
+                  <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 text-xs mb-3">
                     <div className="font-semibold">Non-GST Commercial Bill</div>
                     <div className="text-[11px] opacity-80 mt-0.5">
-                      No tax applied. Total payable equals Subtotal minus Advance.
+                      Pure commercial bill. Zero tax applied. Total payable equals Subtotal minus Advance.
+                    </div>
+                    <div className="text-[10px] opacity-75 mt-1.5 pt-1.5 border-t border-emerald-500/30">
+                      Settlement Bank: <strong className="font-bold">{companySettings.nonGstBank?.name || 'State Bank of India'}</strong> ({companySettings.nonGstBank?.branch || 'Surat Main'})
                     </div>
                   </div>
                 )}
@@ -2125,7 +2271,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   </div>
 
                   {/* CGST */}
-                  {currentTotals.cgst > 0 && (
+                  {applyGST && currentTotals.cgst > 0 && (
                     <div className="flex justify-between py-1">
                       <span className="text-gray-600 dark:text-gray-400">CGST ({fmtNum(currentTotals.cgst, 1)}%)</span>
                       <span className="font-mono text-gray-900 dark:text-white">{fmtINR(currentTotals.cgstAmount ?? 0)}</span>
@@ -2133,7 +2279,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   )}
 
                   {/* SGST */}
-                  {currentTotals.sgst > 0 && (
+                  {applyGST && currentTotals.sgst > 0 && (
                     <div className="flex justify-between py-1">
                       <span className="text-gray-600 dark:text-gray-400">SGST ({fmtNum(currentTotals.sgst, 1)}%)</span>
                       <span className="font-mono text-gray-900 dark:text-white">{fmtINR(currentTotals.sgstAmount ?? 0)}</span>
@@ -2141,17 +2287,19 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   )}
 
                   {/* IGST */}
-                  {currentTotals.igst > 0 && (
+                  {applyGST && currentTotals.igst > 0 && (
                     <div className="flex justify-between py-1">
                       <span className="text-gray-600 dark:text-gray-400">IGST ({fmtNum(currentTotals.igst, 1)}%)</span>
                       <span className="font-mono text-gray-900 dark:text-white">{fmtINR(currentTotals.igstAmount ?? 0)}</span>
                     </div>
                   )}
 
-                  <div className="flex justify-between py-1 text-gray-700 dark:text-gray-300 font-semibold border-t border-dashed border-gray-200 dark:border-[#2A2A2A] pt-1.5">
-                    <span>Total GST</span>
-                    <span className="font-mono">{fmtINR(currentTotals.totalGST)}</span>
-                  </div>
+                  {applyGST && (
+                    <div className="flex justify-between py-1 text-gray-700 dark:text-gray-300 font-semibold border-t border-dashed border-gray-200 dark:border-[#2A2A2A] pt-1.5">
+                      <span>Total GST</span>
+                      <span className="font-mono">{fmtINR(currentTotals.totalGST)}</span>
+                    </div>
+                  )}
 
                   <div className="py-2 border-t border-gray-200 dark:border-[#2A2A2A]">
                     <div className="flex items-center justify-between mb-1">
@@ -2192,19 +2340,71 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       {activeBillingTab === 'history' && (
         <div className="w-full space-y-4">
           <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl p-5 shadow-sm transition-colors">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-gray-200 dark:border-[#333333]">
-              <div>
-                <h3 className="text-base font-semibold text-gray-900 dark:text-white">
-                  Archived Invoices ({invoices.length})
-                </h3>
-                <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+            <div className="flex flex-col gap-4 pb-4 border-b border-gray-200 dark:border-[#333333]">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                    Archived Invoices ({invoices.length})
+                  </h3>
+                  {/* Top-level Partition Filter Pills (Dual Stream) */}
+                  <div className="flex items-center gap-2 mt-2 flex-wrap">
+                    <button
+                      onClick={() => setInvoiceTypeFilter('all')}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        invoiceTypeFilter === 'all'
+                          ? 'bg-gray-900 dark:bg-white text-white dark:text-black font-bold shadow-sm'
+                          : 'bg-gray-100 dark:bg-[#2A2A2A] text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                      }`}
+                    >
+                      All Invoices ({invoiceTypeCounts.all})
+                    </button>
+                    <button
+                      onClick={() => setInvoiceTypeFilter('gst')}
+                      className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        invoiceTypeFilter === 'gst'
+                          ? 'bg-[#D4AF37] text-black font-bold shadow-sm'
+                          : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                      GST Tax Invoices ({invoiceTypeCounts.gst})
+                    </button>
+                    <button
+                      onClick={() => setInvoiceTypeFilter('non_gst')}
+                      className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        invoiceTypeFilter === 'non_gst'
+                          ? 'bg-emerald-600 text-white font-bold shadow-sm'
+                          : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                      Non-GST Invoices ({invoiceTypeCounts.nonGst})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <input
+                    type="text"
+                    placeholder="Search invoice or client..."
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-1.5 text-xs text-gray-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+                {/* Status sub-filter */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mr-1">Status:</span>
                   {(['all', 'PENDING', 'PARTIALLY_PAID', 'PAID', 'CANCELLED'] as const).map((st) => (
                     <button
                       key={st}
                       onClick={() => setStatusFilter(st)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
                         statusFilter === st
-                          ? 'bg-[#D4AF37] text-black shadow-sm font-bold'
+                          ? 'bg-gray-700 dark:bg-gray-300 text-white dark:text-black font-bold'
                           : 'bg-gray-100 dark:bg-[#2A2A2A] text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
                       }`}
                     >
@@ -2212,15 +2412,25 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     </button>
                   ))}
                 </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <input
-                  type="text"
-                  placeholder="Search invoice or client..."
-                  value={historySearch}
-                  onChange={(e) => setHistorySearch(e.target.value)}
-                  className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-1.5 text-xs text-gray-900 dark:text-white"
-                />
+
+                {/* Sales Person Dropdown Filter */}
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                    Sales Person:
+                  </label>
+                  <select
+                    value={salesPersonFilter}
+                    onChange={(e) => setSalesPersonFilter(e.target.value)}
+                    className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-1 text-xs text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                  >
+                    <option value="all">All Sales Reps ({uniqueSalesPersons.length})</option>
+                    {uniqueSalesPersons.map((sp) => (
+                      <option key={sp} value={sp}>
+                        {sp}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -2253,10 +2463,33 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
                     return paginated.map((inv) => {
                       const canonical = canonicalInvoiceStatus(inv.status);
+                      const isGst = isInvoiceGST(inv);
+                      const salesRep = getInvoiceSalesPerson(inv);
                       return (
                         <tr key={inv.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
-                          <td className="py-3 px-4 font-semibold text-[#D4AF37]">{inv.invNo}</td>
-                          <td className="py-3 px-4 text-gray-800 dark:text-gray-200">{inv.client?.name}</td>
+                          <td className="py-3 px-4 font-semibold">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[#D4AF37]">{inv.invNo}</span>
+                              {isGst ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide uppercase bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                                  GST Tax
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                  Non-GST
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-gray-800 dark:text-gray-200">
+                            <div className="font-medium">{inv.client?.name || '—'}</div>
+                            {salesRep && (
+                              <div className="text-[10px] text-gray-500 dark:text-gray-400 flex items-center gap-1 mt-0.5">
+                                <span>Rep:</span>
+                                <span className="text-gray-600 dark:text-gray-300 font-medium truncate max-w-[160px]">{salesRep}</span>
+                              </div>
+                            )}
+                          </td>
                           <td className="py-3 px-4 text-gray-500 dark:text-gray-400">{fmtDateDisplay(inv.invDate)}</td>
                           <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                             {fmtINR(inv.totals?.payable ?? 0)}
@@ -2278,8 +2511,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                               onClick={() => {
                                 const loaded = loadInvoice(inv.id);
                                 if (loaded) {
-                                  const hasTax = Boolean(loaded.cgst > 0 || loaded.sgst > 0 || loaded.igst > 0 || (loaded.totals && loaded.totals.totalGST > 0));
-                                  setApplyGST(hasTax);
+                                  setApplyGST(isInvoiceGST(loaded));
                                 }
                                 setActiveBillingTab('invoice');
                               }}
@@ -2370,25 +2602,61 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       {activeBillingTab === 'settings' && (
         <div className="w-full space-y-6">
           <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl p-6 shadow-sm transition-colors">
-            <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4">Billing Configurations</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div>
-                <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Next Invoice Number</label>
+            <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-2">Invoice Numbering Sequences</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-6">
+              Configure independent sequence counters for GST Tax Invoices and Non-GST Commercial Bills. Each sequence auto-increments independently upon saving.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
+              <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                  <label className="text-gray-900 dark:text-white font-bold">Next GST Invoice Number</label>
+                </div>
                 <input
                   type="text"
-                  value={settingsForm.nextInvNo}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, nextInvNo: e.target.value })}
-                  className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded px-3 py-2 text-gray-900 dark:text-white"
+                  value={settingsForm.nextGstInvNo || settingsForm.nextInvNo || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSettingsForm({ ...settingsForm, nextGstInvNo: val, nextInvNo: val });
+                  }}
+                  placeholder="e.g. IN-SRD-2026-38"
+                  className="w-full bg-white dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono font-medium focus:outline-none focus:border-[#D4AF37]"
                 />
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Sequential numbering for official GST Tax Invoices (e.g. IN-SRD-2026-38). Settles to Bank of Baroda.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                  <label className="text-gray-900 dark:text-white font-bold">Next Non-GST Bill Number</label>
+                </div>
+                <input
+                  type="text"
+                  value={settingsForm.nextNonGstInvNo || ''}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, nextNonGstInvNo: e.target.value })}
+                  placeholder="e.g. BILL-SRD-2026-01"
+                  className="w-full bg-white dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono font-medium focus:outline-none focus:border-emerald-500"
+                />
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Sequential numbering for pure Non-GST Commercial Bills (e.g. BILL-SRD-2026-01). Settles to State Bank of India.
+                </p>
               </div>
             </div>
-            <div className="mt-4 flex justify-end">
+            <div className="mt-6 flex justify-end">
               <button
                 onClick={() => {
-                  saveSettings(settingsForm);
-                  showToast('Billing settings saved ✓', 'success');
+                  const toSave: InvoiceSettings = {
+                    ...settingsForm,
+                    nextInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
+                    nextGstInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
+                    nextNonGstInvNo: settingsForm.nextNonGstInvNo
+                  };
+                  saveSettings(toSave);
+                  showToast('Dual numbering sequences saved ✓', 'success');
                 }}
-                className="px-4 py-2 bg-[#D4AF37] hover:bg-[#f2c94c] text-black font-bold text-xs rounded-lg"
+                className="px-5 py-2.5 bg-[#D4AF37] hover:bg-[#f2c94c] text-black font-bold text-xs rounded-lg transition-colors shadow-sm"
               >
                 Save Settings
               </button>

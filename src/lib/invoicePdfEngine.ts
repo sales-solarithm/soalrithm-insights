@@ -73,6 +73,8 @@ export interface InvoiceSettings {
   terms: string[];
   defaultGST: InvoiceGST;
   nextInvNo: string;
+  nextGstInvNo?: string;
+  nextNonGstInvNo?: string;
 }
 
 export interface InvoiceClient {
@@ -138,6 +140,7 @@ export function canonicalInvoiceStatus(status: unknown): CanonicalInvoiceStatus 
 export interface InvoiceData {
   id: string;
   _isNew?: boolean;
+  isGstInvoice?: boolean;
   invNo: string;
   invDate: string;
   invDue: string;
@@ -165,25 +168,65 @@ export interface InvoiceData {
 }
 
 /**
+ * Robustly determines whether an invoice belongs to the GST Tax stream or Non-GST Commercial stream.
+ */
+export function isInvoiceGST(inv?: Partial<InvoiceData> | null): boolean {
+  if (!inv) return true;
+  if (typeof inv.isGstInvoice === 'boolean') return inv.isGstInvoice;
+  const sgst = safeNum(inv.sgst);
+  const cgst = safeNum(inv.cgst);
+  const igst = safeNum(inv.igst);
+  const totalGST = safeNum(inv.totals?.totalGST);
+  if (sgst > 0 || cgst > 0 || igst > 0 || totalGST > 0) return true;
+  if (inv.invNo && (inv.invNo.startsWith('BILL') || inv.invNo.includes('-NG-'))) return false;
+  return false;
+}
+
+/**
+ * Extracts the trailing numeric sequence from an invoice number (e.g. IN-SRD-2026-38 -> 38).
+ */
+export function extractInvoiceSequenceNumber(invNo?: string): number {
+  if (!invNo) return 0;
+  const match = String(invNo).match(/(\d+)$/);
+  return match ? parseInt(match[1], 10) : 0;
+}
+
+/**
  * Strict descending date comparator for invoices.
- * 1. Primary: Invoice Date (invDate || date || createdAt) descending (most recent date first).
- * 2. Tie-break 1: Creation timestamp (createdAt) descending.
- * 3. Tie-break 2: Invoice Number (invNo) descending (natural alphanumeric comparison).
+ * 1. Primary: Invoice Date (invDate || date || createdAt) descending by calendar day.
+ * 2. Secondary: Trailing numeric sequence descending (e.g. 38 > 37 > 36 > 28).
+ * 3. Fallback: Creation timestamp (createdAt) descending.
+ * 4. Fallback: Natural alphanumeric string comparison.
  */
 export function compareInvoicesDateDesc(a: InvoiceData, b: InvoiceData): number {
   if (!a && !b) return 0;
   if (!a) return 1;
   if (!b) return -1;
+
+  // 1. Primary: Calendar day start descending
   const dateA = parseSafeDate(a.invDate || (a as any).date || a.createdAt);
   const dateB = parseSafeDate(b.invDate || (b as any).date || b.createdAt);
-  const timeA = dateA ? dateA.getTime() : 0;
-  const timeB = dateB ? dateB.getTime() : 0;
-  if (timeB !== timeA) return timeB - timeA;
+  const dayA = dateA ? new Date(dateA.getFullYear(), dateA.getMonth(), dateA.getDate()).getTime() : 0;
+  const dayB = dateB ? new Date(dateB.getFullYear(), dateB.getMonth(), dateB.getDate()).getTime() : 0;
+  if (dayB !== dayA) {
+    return dayB - dayA;
+  }
 
+  // 2. Secondary: Trailing numeric sequence descending (e.g. 38 sits strictly above 37, 36, 28)
+  const seqA = extractInvoiceSequenceNumber(a.invNo);
+  const seqB = extractInvoiceSequenceNumber(b.invNo);
+  if (seqB !== seqA) {
+    return seqB - seqA;
+  }
+
+  // 3. Fallback: Exact creation timestamp descending
   const createdA = parseSafeDate(a.createdAt)?.getTime() || 0;
   const createdB = parseSafeDate(b.createdAt)?.getTime() || 0;
-  if (createdB !== createdA) return createdB - createdA;
+  if (createdB !== createdA) {
+    return createdB - createdA;
+  }
 
+  // 4. Fallback: Natural alphanumeric string comparison
   const noA = String(a.invNo || '').trim();
   const noB = String(b.invNo || '').trim();
   return noB.localeCompare(noA, undefined, { numeric: true, sensitivity: 'base' });
@@ -191,6 +234,7 @@ export function compareInvoicesDateDesc(a: InvoiceData, b: InvoiceData): number 
 
 export function defaultSettings(): InvoiceSettings {
   const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
+  const defaultBank = company.gstBank || company.bank;
   return {
     companyName: (company.companyName || '').trim(),
     tagline: (company.tagline || '').trim(),
@@ -201,16 +245,18 @@ export function defaultSettings(): InvoiceSettings {
     logo: company.logo,
     signature: null,
     bank: {
-      name: (company.bank.name || '').trim(),
-      acc: safeStringIdentifier(company.bank.acc).trim(),
-      accName: (company.bank.accName || '').trim(),
-      ifsc: safeStringIdentifier(company.bank.ifsc).toUpperCase().trim(),
-      upi: (company.bank.upi || '').trim(),
-      branch: (company.bank.branch || '').trim()
+      name: (defaultBank.name || '').trim(),
+      acc: safeStringIdentifier(defaultBank.acc).trim(),
+      accName: (defaultBank.accName || '').trim(),
+      ifsc: safeStringIdentifier(defaultBank.ifsc).toUpperCase().trim(),
+      upi: (defaultBank.upi || '').trim(),
+      branch: (defaultBank.branch || '').trim()
     },
     terms: DEFAULT_TERMS.slice(),
     defaultGST: { sgst: 9, cgst: 9, igst: 0 },
-    nextInvNo: 'IN-SRD-2026-01'
+    nextInvNo: 'IN-SRD-2026-38',
+    nextGstInvNo: 'IN-SRD-2026-38',
+    nextNonGstInvNo: 'BILL-SRD-2026-01'
   };
 }
 
@@ -567,19 +613,21 @@ export function renderHeaderBand(
 }
 
 export function renderMetaStrip(data: InvoiceData): string {
+  const isGst = isInvoiceGST(data);
+  const docTitle = isGst ? 'TAX INVOICE' : 'COMMERCIAL BILL';
   return `<div class="pv-meta-strip">
-    <div class="pv-meta-title">Invoice</div>
+    <div class="pv-meta-title">${docTitle}</div>
     <div class="pv-meta-fields">
       <div class="pv-meta-field">
-        <div class="pv-meta-field-label">Invoice No.</div>
+        <div class="pv-meta-field-label">${isGst ? 'Invoice No.' : 'Bill No.'}</div>
         <div class="pv-meta-field-value">${escapeHtml(data.invNo || '—')}</div>
       </div>
       <div class="pv-meta-field">
-        <div class="pv-meta-field-label">Invoice Date</div>
+        <div class="pv-meta-field-label">${isGst ? 'Invoice Date' : 'Bill Date'}</div>
         <div class="pv-meta-field-value">${fmtDateDisplay(data.invDate)}</div>
       </div>
       <div class="pv-meta-field">
-        <div class="pv-meta-field-label">Invoice Due</div>
+        <div class="pv-meta-field-label">Due Date</div>
         <div class="pv-meta-field-value">${fmtDateDisplay(data.invDue)}</div>
       </div>
     </div>
@@ -651,6 +699,7 @@ export function renderBottomSection(
   settings: InvoiceSettings,
   companySettingsOverride?: CompanySettings
 ): string {
+  const isGst = isInvoiceGST(data);
   const t = data.totals || {
     subtotal: 0,
     sgst: 0,
@@ -665,8 +714,11 @@ export function renderBottomSection(
   const company = companySettingsOverride || (typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings());
 
   // INVERT FALLBACK PRIORITY: Global Company Settings is authoritative Single Source of Truth
-  // Only fall back to data.bank or settings.bank if a specific field in company.bank is empty or undefined
-  const compBank = company.bank || settings.bank || ({} as any);
+  // Select target bank according to GST / Non-GST commercial stream
+  const targetCompBank = isGst
+    ? (company.gstBank || company.bank)
+    : (company.nonGstBank || company.bank);
+  const compBank = targetCompBank || settings.bank || ({} as any);
   const dataBank = data.bank || ({} as any);
   const rawIfsc = compBank.ifsc || dataBank.ifsc || settings.bank?.ifsc || '';
 
@@ -688,6 +740,8 @@ export function renderBottomSection(
   const advanceAmt = roundCurrency(t.advance || 0);
   const payableAmt = roundCurrency(t.payable || 0);
 
+  const totalsBlockTitle = isGst ? 'Tax &amp; Totals' : 'Payment Summary';
+
   return `<div class="pv-bottom-wrap">
     <div class="pv-bottom-grid">
       <div>
@@ -700,21 +754,23 @@ export function renderBottomSection(
         ${bank.branch ? `<div class="pv-bank-row"><span class="pv-label">Branch</span><span>${escapeHtml(bank.branch)}</span></div>` : ''}
       </div>
       <div>
-        <div class="pv-block-title">Tax &amp; Totals</div>
+        <div class="pv-block-title">${totalsBlockTitle}</div>
         <table class="pv-totals-table">
           <tr><td>Subtotal</td><td>${fmtINR(subtotal)}</td></tr>
-          ${(t.cgst > 0 || t.sgst > 0) ? `
-            <tr><td>CGST (${fmtNum(t.cgst || 0, 1)}%)</td><td>${fmtINR(cgstAmt)}</td></tr>
-            <tr><td>SGST (${fmtNum(t.sgst || 0, 1)}%)</td><td>${fmtINR(sgstAmt)}</td></tr>
+          ${isGst ? `
+            ${(t.cgst > 0 || t.sgst > 0) ? `
+              <tr><td>CGST (${fmtNum(t.cgst || 0, 1)}%)</td><td>${fmtINR(cgstAmt)}</td></tr>
+              <tr><td>SGST (${fmtNum(t.sgst || 0, 1)}%)</td><td>${fmtINR(sgstAmt)}</td></tr>
+            ` : ''}
+            ${t.igst > 0 ? `
+              <tr><td>IGST (${fmtNum(t.igst || 0, 1)}%)</td><td>${fmtINR(igstAmt)}</td></tr>
+            ` : ''}
+            ${(t.cgst === 0 && t.sgst === 0 && t.igst === 0) ? `
+              <tr><td>Total GST (0%)</td><td>${fmtINR(0)}</td></tr>
+            ` : `
+              <tr><td>Total GST (₹)</td><td>${fmtINR(totalGSTAmt)}</td></tr>
+            `}
           ` : ''}
-          ${t.igst > 0 ? `
-            <tr><td>IGST (${fmtNum(t.igst || 0, 1)}%)</td><td>${fmtINR(igstAmt)}</td></tr>
-          ` : ''}
-          ${(t.cgst === 0 && t.sgst === 0 && t.igst === 0) ? `
-            <tr><td>Total GST (0%)</td><td>${fmtINR(0)}</td></tr>
-          ` : `
-            <tr><td>Total GST (₹)</td><td>${fmtINR(totalGSTAmt)}</td></tr>
-          `}
           <tr><td colspan="2"><div class="pv-totals-divider"></div></td></tr>
           <tr><td>Advance Payment</td><td>${fmtINR(advanceAmt)}</td></tr>
         </table>

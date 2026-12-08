@@ -101,15 +101,34 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
     setIsDirty(true);
   };
 
-  const handleBankChange = (bankField: keyof typeof form.bank, value: string) => {
+  const handleGstBankChange = (bankField: keyof CompanyBankSettings, value: string) => {
+    let cleanVal = value;
+    if (bankField === 'ifsc') {
+      cleanVal = value.toUpperCase();
+    }
+    setForm((prev) => {
+      const updatedGstBank = {
+        ...(prev.gstBank || prev.bank),
+        [bankField]: cleanVal
+      };
+      return {
+        ...prev,
+        gstBank: updatedGstBank,
+        bank: updatedGstBank // Keep legacy bank in sync
+      };
+    });
+    setIsDirty(true);
+  };
+
+  const handleNonGstBankChange = (bankField: keyof CompanyBankSettings, value: string) => {
     let cleanVal = value;
     if (bankField === 'ifsc') {
       cleanVal = value.toUpperCase();
     }
     setForm((prev) => ({
       ...prev,
-      bank: {
-        ...prev.bank,
+      nonGstBank: {
+        ...(prev.nonGstBank || prev.bank),
         [bankField]: cleanVal
       }
     }));
@@ -119,11 +138,11 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
   const handleSave = () => {
     saveCompanySettings(form);
     setIsDirty(false);
-    showToast('Company profile & settings saved to global state! ✓', 'success');
+    showToast('Company profile & dual bank settings saved to global state! ✓', 'success');
   };
 
   const handleResetToDefaults = () => {
-    if (window.confirm('Reset company profile, branding, and bank details to system defaults?')) {
+    if (window.confirm('Reset company profile, branding, and dual bank details to system defaults?')) {
       const defaults = defaultCompanySettings();
       setForm(defaults);
       saveCompanySettings(defaults);
@@ -139,7 +158,8 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
     Boolean(form.email),
     Boolean(form.logo),
     Boolean(form.signature),
-    Boolean(form.bank?.acc && form.bank?.ifsc)
+    Boolean(form.gstBank?.acc && form.gstBank?.ifsc),
+    Boolean(form.nonGstBank?.acc && form.nonGstBank?.ifsc)
   ].filter(Boolean).length;
 
   return (
@@ -340,78 +360,171 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
             </div>
           </div>
 
-          {/* Section 3: Bank Details */}
-          <div className="bg-white dark:bg-[#121212] rounded-xl border border-gray-200 dark:border-[#333333] p-5 shadow-sm space-y-4 transition-colors">
-            <div className="flex items-center space-x-2 border-b border-gray-200 dark:border-[#2A2A2A] pb-2">
-              <CreditCard className="w-4 h-4 text-[#D4AF37]" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">3. Default Settlement Bank</h3>
+          {/* Section 3: Dual Default Settlement Banks */}
+          <div className="space-y-5">
+            {/* Card 3.1: GST Tax Invoices Bank */}
+            <div className="bg-white dark:bg-[#121212] rounded-xl border border-amber-500/40 dark:border-[#D4AF37]/40 p-5 shadow-sm space-y-4 transition-colors">
+              <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#2A2A2A] pb-2">
+                <div className="flex items-center space-x-2">
+                  <CreditCard className="w-4 h-4 text-[#D4AF37]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
+                    3.1 Default Settlement Bank (GST Tax Invoices)
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-[#D4AF37] border border-amber-500/30 font-bold uppercase">
+                  GST Invoices Only
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Bank Name</label>
+                  <input
+                    type="text"
+                    value={form.gstBank?.name ?? form.bank?.name ?? ''}
+                    onChange={(e) => handleGstBankChange('name', e.target.value)}
+                    placeholder="e.g. Bank Of Baroda"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Number</label>
+                  <input
+                    type="text"
+                    value={form.gstBank?.acc ?? form.bank?.acc ?? ''}
+                    onChange={(e) => handleGstBankChange('acc', e.target.value)}
+                    placeholder="e.g. 34670100017957"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Holder / Name</label>
+                  <input
+                    type="text"
+                    value={form.gstBank?.accName ?? form.bank?.accName ?? ''}
+                    onChange={(e) => handleGstBankChange('accName', e.target.value)}
+                    placeholder="e.g. Solarithm Consultancy"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">IFSC Code (Strict Uppercase)</label>
+                  <input
+                    type="text"
+                    value={(form.gstBank?.ifsc ?? form.bank?.ifsc ?? '').toUpperCase()}
+                    onChange={(e) => handleGstBankChange('ifsc', e.target.value)}
+                    placeholder="e.g. BARB0KAMREJ"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={form.gstBank?.upi ?? form.bank?.upi ?? ''}
+                    onChange={(e) => handleGstBankChange('upi', e.target.value)}
+                    placeholder="e.g. solarithm@okaxis"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Branch Name</label>
+                  <input
+                    type="text"
+                    value={form.gstBank?.branch ?? form.bank?.branch ?? ''}
+                    onChange={(e) => handleGstBankChange('branch', e.target.value)}
+                    placeholder="e.g. Kamrej Branch"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Bank Name</label>
-                <input
-                  type="text"
-                  value={form.bank?.name || ''}
-                  onChange={(e) => handleBankChange('name', e.target.value)}
-                  placeholder="e.g. Bank Of Baroda"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
-                />
+            {/* Card 3.2: Non-GST Commercial Invoices Bank */}
+            <div className="bg-white dark:bg-[#121212] rounded-xl border border-blue-500/40 dark:border-blue-400/40 p-5 shadow-sm space-y-4 transition-colors">
+              <div className="flex items-center justify-between border-b border-gray-200 dark:border-[#2A2A2A] pb-2">
+                <div className="flex items-center space-x-2">
+                  <CreditCard className="w-4 h-4 text-blue-500" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
+                    3.2 Default Settlement Bank (Non-GST Commercial Bills)
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30 font-bold uppercase">
+                  Non-GST Bills Only
+                </span>
               </div>
 
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Number</label>
-                <input
-                  type="text"
-                  value={form.bank?.acc || ''}
-                  onChange={(e) => handleBankChange('acc', e.target.value)}
-                  placeholder="e.g. 34670100017957"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
-                />
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Bank Name</label>
+                  <input
+                    type="text"
+                    value={form.nonGstBank?.name ?? ''}
+                    onChange={(e) => handleNonGstBankChange('name', e.target.value)}
+                    placeholder="e.g. State Bank of India"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
 
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Holder / Name</label>
-                <input
-                  type="text"
-                  value={form.bank?.accName || ''}
-                  onChange={(e) => handleBankChange('accName', e.target.value)}
-                  placeholder="e.g. Solarithm Consultancy"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
-                />
-              </div>
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Number</label>
+                  <input
+                    type="text"
+                    value={form.nonGstBank?.acc ?? ''}
+                    onChange={(e) => handleNonGstBankChange('acc', e.target.value)}
+                    placeholder="e.g. 41238910002134"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
+                  />
+                </div>
 
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">IFSC Code (Strict Uppercase)</label>
-                <input
-                  type="text"
-                  value={(form.bank?.ifsc || '').toUpperCase()}
-                  onChange={(e) => handleBankChange('ifsc', e.target.value)}
-                  placeholder="e.g. AUBL0002519"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase"
-                />
-              </div>
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Account Holder / Name</label>
+                  <input
+                    type="text"
+                    value={form.nonGstBank?.accName ?? ''}
+                    onChange={(e) => handleNonGstBankChange('accName', e.target.value)}
+                    placeholder="e.g. Solarithm Design And Engineering"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
 
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">UPI ID</label>
-                <input
-                  type="text"
-                  value={form.bank?.upi || ''}
-                  onChange={(e) => handleBankChange('upi', e.target.value)}
-                  placeholder="e.g. solarithm@okaxis"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
-                />
-              </div>
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">IFSC Code (Strict Uppercase)</label>
+                  <input
+                    type="text"
+                    value={(form.nonGstBank?.ifsc ?? '').toUpperCase()}
+                    onChange={(e) => handleNonGstBankChange('ifsc', e.target.value)}
+                    placeholder="e.g. SBIN0001234"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase"
+                  />
+                </div>
 
-              <div>
-                <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Branch Name</label>
-                <input
-                  type="text"
-                  value={form.bank?.branch || ''}
-                  onChange={(e) => handleBankChange('branch', e.target.value)}
-                  placeholder="e.g. Kamrej Branch"
-                  className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
-                />
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={form.nonGstBank?.upi ?? ''}
+                    onChange={(e) => handleNonGstBankChange('upi', e.target.value)}
+                    placeholder="e.g. solarithm.commercial@sbi"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Branch Name</label>
+                  <input
+                    type="text"
+                    value={form.nonGstBank?.branch ?? ''}
+                    onChange={(e) => handleNonGstBankChange('branch', e.target.value)}
+                    placeholder="e.g. Surat Main Branch"
+                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -434,26 +547,39 @@ export default function CompanySettingsView({ onNavigateToBilling }: CompanySett
               <div className="text-[10px] text-gray-600 dark:text-gray-300 font-mono">
                 PAN: {(form.pan || '').toUpperCase()}
               </div>
-              <div className="text-[10px] text-gray-600 dark:text-gray-300 font-mono pt-1">
-                Bank: {form.bank?.name || '—'}
+
+              {/* GST Bank Summary */}
+              <div className="mt-2 pt-2 border-t border-gray-200 dark:border-[#333333]">
+                <div className="text-[10px] font-bold text-[#D4AF37] uppercase tracking-wider">GST Bank Account:</div>
+                <div className="text-[10px] text-gray-600 dark:text-gray-300 font-mono">
+                  {form.gstBank?.name || form.bank?.name || '—'} • A/C: {form.gstBank?.acc || form.bank?.acc || '—'}
+                </div>
+                <div className="text-[10px] text-[#D4AF37] font-mono font-semibold">
+                  IFSC: {(form.gstBank?.ifsc || form.bank?.ifsc || '—').toUpperCase()}
+                </div>
               </div>
-              <div className="text-[10px] text-gray-600 dark:text-gray-300 font-mono">
-                A/C: {form.bank?.acc || '—'} ({form.bank?.accName || form.companyName})
-              </div>
-              <div className="text-[10px] text-[#D4AF37] font-mono font-semibold">
-                IFSC: {(form.bank?.ifsc || '—').toUpperCase()}
+
+              {/* Non-GST Bank Summary */}
+              <div className="mt-2 pt-2 border-t border-gray-200 dark:border-[#333333]">
+                <div className="text-[10px] font-bold text-blue-500 uppercase tracking-wider">Non-GST Commercial Bank:</div>
+                <div className="text-[10px] text-gray-600 dark:text-gray-300 font-mono">
+                  {form.nonGstBank?.name || '—'} • A/C: {form.nonGstBank?.acc || '—'}
+                </div>
+                <div className="text-[10px] text-blue-500 font-mono font-semibold">
+                  IFSC: {(form.nonGstBank?.ifsc || '—').toUpperCase()}
+                </div>
               </div>
             </div>
 
             <div className="pt-2">
               <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400 mb-1">
                 <span>Profile Readiness</span>
-                <span className="font-bold text-[#D4AF37]">{Math.round((completedAssetsCount / 7) * 100)}%</span>
+                <span className="font-bold text-[#D4AF37]">{Math.round((completedAssetsCount / 8) * 100)}%</span>
               </div>
               <div className="w-full bg-gray-200 dark:bg-[#1E1E1E] h-2 rounded-full overflow-hidden">
                 <div
                   className="bg-[#D4AF37] h-full rounded-full transition-all"
-                  style={{ width: `${Math.round((completedAssetsCount / 7) * 100)}%` }}
+                  style={{ width: `${Math.round((completedAssetsCount / 8) * 100)}%` }}
                 />
               </div>
             </div>

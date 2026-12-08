@@ -547,6 +547,260 @@ export function areIndianNamesMatching(
   return false;
 }
 
+/**
+ * Detect generic, system, unassigned, or company broadcast email addresses
+ * that must not appear as individual sales representatives.
+ */
+export function isGenericSalesEmail(emailStr: string | undefined | null): boolean {
+  if (!emailStr) return true;
+  const e = String(emailStr).toLowerCase().trim();
+  if (
+    e === 'connect@solarithmdesign.com' ||
+    e.startsWith('connect@') ||
+    e.startsWith('admin@') ||
+    e.startsWith('info@') ||
+    e.startsWith('support@') ||
+    e.startsWith('billing@') ||
+    e.startsWith('contact@') ||
+    (e.startsWith('sales@') && e.endsWith('@solarithmdesign.com'))
+  ) {
+    return true;
+  }
+  if (e === 'unassigned' || e === 'n/a' || e === 'none' || e === '—' || e === '-' || e === 'unknown') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detect generic or placeholder names that should not be used as sales person labels.
+ */
+export function isGenericSalesName(nameStr: string | undefined | null): boolean {
+  if (!nameStr) return true;
+  const n = String(nameStr).toLowerCase().trim();
+  if (n === 'unassigned' || n === 'n/a' || n === 'none' || n === '—' || n === '-' || n === 'unknown') {
+    return true;
+  }
+  if (
+    n.includes('connect') ||
+    n.includes('admin') ||
+    n.includes('solarithm') ||
+    n.includes('support')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Robust timestamp extraction for clients supporting createdAt (Firestore timestamp / string / Date),
+ * date, timestamp, or registration epoch.
+ */
+export function getClientSafeTimestamp(client: any): number {
+  if (!client) return 0;
+  const p = parseSafeDate(client.createdAt) || parseSafeDate(client.date) || parseSafeDate(client.timestamp);
+  if (p) return p.getTime();
+  if (client.createdAt) {
+    const t = new Date(client.createdAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (client.date) {
+    const t = new Date(client.date).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (client.timestamp) {
+    const t = new Date(client.timestamp).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+}
+
+/**
+ * Resolves a client's sales person raw string into a clean 2-part name (e.g. "Savani Hasti").
+ * Returns "—" if unassigned or generic.
+ */
+export function resolveClientSalesName(
+  rawSales: string | undefined | null,
+  users: any[] = []
+): string {
+  if (!rawSales || isGenericSalesEmail(rawSales)) return '—';
+  const resolved = formatTwoPartName(getEmployeeNameEnhanced(rawSales, users));
+  if (!resolved || resolved === 'Unassigned' || resolved === 'N/A' || isGenericSalesName(resolved)) {
+    return '—';
+  }
+  return resolved;
+}
+
+/**
+ * Checks whether a client matches a sales representative's identity across all associated emails
+ * (work email, personal email, auth email) and resolved Indian names.
+ */
+export function doesClientMatchSalesRep(
+  client: any,
+  repName: string,
+  repEmails: string[] | Set<string>,
+  users: any[] = []
+): boolean {
+  const rawSales = (client?.salesPersonEmail || client?.salesEmail || client?.assignedSales || client?.salesPersonName || '').trim();
+  if (!rawSales || isGenericSalesEmail(rawSales)) return false;
+
+  const rawLower = rawSales.toLowerCase();
+  const emailsArr = Array.from(repEmails).map((e) => e.toLowerCase().trim());
+
+  // 1. Direct match with associated emails (work, personal, auth email)
+  if (rawLower.includes('@') && emailsArr.includes(rawLower)) {
+    return true;
+  }
+
+  // 2. Resolved 2-part name comparison
+  const clientSalesResolved = formatTwoPartName(getEmployeeNameEnhanced(rawSales, users));
+  if (clientSalesResolved) {
+    if (clientSalesResolved.toLowerCase() === repName.toLowerCase()) {
+      return true;
+    }
+    if (areIndianNamesMatching(clientSalesResolved, repName)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export interface SalesRepSummary {
+  name: string;
+  emails: string[];
+  clientCount: number;
+}
+
+/**
+ * Compiles a deduplicated, clean list of sales representatives from registered users
+ * and client assignments, resolving 2-part names, excluding generic emails, and calculating client counts.
+ */
+export function buildClientSalesOptions(
+  clients: any[] = [],
+  users: any[] = []
+): SalesRepSummary[] {
+  const repMap = new Map<string, { name: string; emails: Set<string>; userMatched: boolean }>();
+
+  // 1. Scan registered users for Sales department/role
+  (users || []).forEach((u) => {
+    if (!u) return;
+    const dept = String(u.department || u.dept || '').toLowerCase();
+    const role = String(u.role || '').toLowerCase();
+    const isSales = dept.includes('sales') || role.includes('sales');
+
+    const candidateEmails: string[] = [
+      u.email,
+      u.workEmail,
+      u.personalEmail,
+      u.personalEmailAddress,
+      u.authEmail
+    ].filter(Boolean).map((e: string) => String(e).toLowerCase().trim());
+
+    const nonGenericEmails = candidateEmails.filter((e) => !isGenericSalesEmail(e));
+
+    if (isSales && nonGenericEmails.length > 0) {
+      const rawName = u.name || u.displayName || u.fullName || getEmployeeNameEnhanced(nonGenericEmails[0], users);
+      const cleanName = formatTwoPartName(rawName);
+
+      if (cleanName && !isGenericSalesName(cleanName)) {
+        const key = cleanName.toLowerCase();
+        const entry = repMap.get(key) || {
+          name: cleanName,
+          emails: new Set<string>(),
+          userMatched: true
+        };
+        nonGenericEmails.forEach((e) => entry.emails.add(e));
+        repMap.set(key, entry);
+      }
+    }
+  });
+
+  // 2. Scan clients to discover assigned sales representatives
+  (clients || []).forEach((c) => {
+    if (!c) return;
+    const rawSales = (c.salesPersonEmail || c.salesEmail || c.assignedSales || c.salesPersonName || '').trim();
+    if (!rawSales || isGenericSalesEmail(rawSales)) return;
+
+    // Resolve name
+    const resolvedFull = getEmployeeNameEnhanced(rawSales, users);
+    const cleanName = formatTwoPartName(resolvedFull);
+    if (!cleanName || isGenericSalesName(cleanName)) return;
+
+    const key = cleanName.toLowerCase();
+    const entry = repMap.get(key) || {
+      name: cleanName,
+      emails: new Set<string>(),
+      userMatched: false
+    };
+
+    if (rawSales.includes('@') && !isGenericSalesEmail(rawSales)) {
+      entry.emails.add(rawSales.toLowerCase().trim());
+    }
+
+    // Match with user in `users` to attach all associated personal/work emails
+    const matchedUser = (users || []).find((u) => {
+      const uEmails = [u.email, u.workEmail, u.personalEmail, u.personalEmailAddress, u.authEmail]
+        .filter(Boolean)
+        .map((e: string) => String(e).toLowerCase().trim());
+      if (rawSales.includes('@') && uEmails.includes(rawSales.toLowerCase().trim())) {
+        return true;
+      }
+      const uClean = formatTwoPartName(u.name || u.displayName || u.fullName);
+      return uClean.toLowerCase() === key || areIndianNamesMatching(uClean, cleanName);
+    });
+
+    if (matchedUser) {
+      entry.userMatched = true;
+      [matchedUser.email, matchedUser.workEmail, matchedUser.personalEmail, matchedUser.personalEmailAddress, matchedUser.authEmail]
+        .filter(Boolean)
+        .forEach((e: string) => {
+          const eClean = String(e).toLowerCase().trim();
+          if (!isGenericSalesEmail(eClean)) entry.emails.add(eClean);
+        });
+    }
+
+    repMap.set(key, entry);
+  });
+
+  // Deduplicate entries that match via areIndianNamesMatching
+  const mergedReps: { name: string; emails: Set<string>; userMatched: boolean }[] = [];
+  for (const entry of repMap.values()) {
+    const existing = mergedReps.find((r) =>
+      r.name.toLowerCase() === entry.name.toLowerCase() ||
+      areIndianNamesMatching(r.name, entry.name)
+    );
+    if (existing) {
+      entry.emails.forEach((e) => existing.emails.add(e));
+      if (entry.userMatched) existing.userMatched = true;
+    } else {
+      mergedReps.push(entry);
+    }
+  }
+
+  // Calculate client counts and sort alphabetically
+  return mergedReps
+    .map((rep) => {
+      const count = (clients || []).filter((c) =>
+        doesClientMatchSalesRep(c, rep.name, rep.emails, users)
+      ).length;
+      return {
+        name: rep.name,
+        emails: Array.from(rep.emails),
+        clientCount: count
+      };
+    })
+    // Include all sales representatives that have clients OR are official sales dept members
+    .filter((rep) => rep.clientCount > 0 || (users || []).some((u) => {
+      const dept = String(u.department || u.dept || '').toLowerCase();
+      const role = String(u.role || '').toLowerCase();
+      const isSales = dept.includes('sales') || role.includes('sales');
+      const uName = formatTwoPartName(u.name || u.displayName || u.fullName);
+      return isSales && (uName.toLowerCase() === rep.name.toLowerCase() || areIndianNamesMatching(uName, rep.name));
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // ============================================================================
 // 4. STRING TYPE ENFORCEMENT CONTRACTS & TYPE GUARDS (Audit DAT-01)
 // ============================================================================

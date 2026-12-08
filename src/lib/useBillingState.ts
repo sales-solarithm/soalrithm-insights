@@ -24,7 +24,8 @@ import {
   calculateInvoiceTotals,
   generateNextInvoiceNumber,
   safeNum,
-  compareInvoicesDateDesc
+  compareInvoicesDateDesc,
+  isInvoiceGST
 } from './invoicePdfEngine';
 import {
   CompanySettings,
@@ -34,21 +35,31 @@ import {
 } from './useCompanySettings';
 import { syncInvoiceProjectsToFirestore } from './projectSync';
 
-export function blankInvoice(settings: InvoiceSettings, companyOverride?: CompanySettings): InvoiceData {
+export function blankInvoice(
+  settings: InvoiceSettings,
+  companyOverride?: CompanySettings,
+  isGst: boolean = true
+): InvoiceData {
   const company = companyOverride || (typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings());
+  const targetBank = isGst ? (company.gstBank || company.bank) : (company.nonGstBank || company.bank);
   const effectiveBank = {
-    name: (company.bank?.name || settings.bank?.name || '').trim(),
-    acc: (company.bank?.acc || settings.bank?.acc || '').trim(),
-    accName: (company.bank?.accName || settings.bank?.accName || '').trim(),
-    ifsc: (company.bank?.ifsc || settings.bank?.ifsc || '').toUpperCase().trim(),
-    upi: (company.bank?.upi || settings.bank?.upi || '').trim(),
-    branch: (company.bank?.branch || settings.bank?.branch || '').trim()
+    name: (targetBank?.name || (isGst ? settings.bank?.name : '') || '').trim(),
+    acc: (targetBank?.acc || (isGst ? settings.bank?.acc : '') || '').trim(),
+    accName: (targetBank?.accName || (isGst ? settings.bank?.accName : '') || '').trim(),
+    ifsc: (targetBank?.ifsc || (isGst ? settings.bank?.ifsc : '') || '').toUpperCase().trim(),
+    upi: (targetBank?.upi || (isGst ? settings.bank?.upi : '') || '').trim(),
+    branch: (targetBank?.branch || (isGst ? settings.bank?.branch : '') || '').trim()
   };
+
+  const invNo = isGst
+    ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+    : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
 
   return {
     id: uid('inv'),
     _isNew: true,
-    invNo: settings.nextInvNo || 'IN-SRD-2026-01',
+    isGstInvoice: isGst,
+    invNo,
     invDate: todayISO(),
     invDue: addDaysISO(todayISO(), 7),
     quotNo: '',
@@ -61,9 +72,9 @@ export function blankInvoice(settings: InvoiceSettings, companyOverride?: Compan
       { id: uid('row'), desc: '', scope: 'Pre Design', kw: 0, charge: 0 },
       { id: uid('row'), desc: '', scope: 'Pre Design', kw: 0, charge: 0 }
     ],
-    sgst: settings.defaultGST.sgst,
-    cgst: settings.defaultGST.cgst,
-    igst: settings.defaultGST.igst,
+    sgst: isGst ? settings.defaultGST.sgst : 0,
+    cgst: isGst ? settings.defaultGST.cgst : 0,
+    igst: isGst ? settings.defaultGST.igst : 0,
     advance: 0,
     bank: effectiveBank,
     terms: settings.terms.slice(),
@@ -104,7 +115,9 @@ function getInitialSettings(): InvoiceSettings {
           signature: parsed.signature !== undefined ? parsed.signature : def.signature,
           defaultGST: parsed.defaultGST ? { ...def.defaultGST, ...parsed.defaultGST } : def.defaultGST,
           terms: Array.isArray(parsed.terms) && parsed.terms.length ? parsed.terms : def.terms,
-          nextInvNo: parsed.nextInvNo || def.nextInvNo
+          nextInvNo: parsed.nextGstInvNo || parsed.nextInvNo || def.nextInvNo,
+          nextGstInvNo: parsed.nextGstInvNo || parsed.nextInvNo || def.nextGstInvNo,
+          nextNonGstInvNo: parsed.nextNonGstInvNo || def.nextNonGstInvNo
         };
       }
     }
@@ -262,9 +275,9 @@ export function useBillingState() {
     []
   );
 
-  const startNewInvoice = useCallback(() => {
+  const startNewInvoice = useCallback((isGst: boolean = true) => {
     const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
-    const fresh = blankInvoice(settings, company);
+    const fresh = blankInvoice(settings, company, isGst);
     setCurrentInvoice(fresh);
     setIsDirty(false);
     return fresh;
@@ -275,15 +288,18 @@ export function useBillingState() {
     if (!found) return null;
     const copy: InvoiceData = JSON.parse(JSON.stringify(found));
     copy._isNew = false;
+    const isGst = isInvoiceGST(copy);
+    copy.isGstInvoice = isGst;
     const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
-    if (company?.bank) {
+    const targetBank = isGst ? (company.gstBank || company.bank) : (company.nonGstBank || company.bank);
+    if (targetBank) {
       copy.bank = {
-        name: (company.bank.name || copy.bank?.name || '').trim(),
-        acc: (company.bank.acc || copy.bank?.acc || '').trim(),
-        accName: (company.bank.accName || copy.bank?.accName || '').trim(),
-        ifsc: (company.bank.ifsc || copy.bank?.ifsc || '').toUpperCase().trim(),
-        upi: (company.bank.upi || copy.bank?.upi || '').trim(),
-        branch: (company.bank.branch || copy.bank?.branch || '').trim()
+        name: (targetBank.name || copy.bank?.name || '').trim(),
+        acc: (targetBank.acc || copy.bank?.acc || '').trim(),
+        accName: (targetBank.accName || copy.bank?.accName || '').trim(),
+        ifsc: (targetBank.ifsc || copy.bank?.ifsc || '').toUpperCase().trim(),
+        upi: (targetBank.upi || copy.bank?.upi || '').trim(),
+        branch: (targetBank.branch || copy.bank?.branch || '').trim()
       };
     }
     setCurrentInvoice(copy);
@@ -293,10 +309,14 @@ export function useBillingState() {
 
   const duplicateInvoice = useCallback(() => {
     if (currentInvoice._isNew) return null;
+    const isGst = isInvoiceGST(currentInvoice);
     const copy: InvoiceData = JSON.parse(JSON.stringify(currentInvoice));
     copy.id = uid('inv');
     copy._isNew = true;
-    copy.invNo = settings.nextInvNo;
+    copy.isGstInvoice = isGst;
+    copy.invNo = isGst
+      ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
+      : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
     copy.status = 'PENDING';
     copy.amountReceived = 0;
     copy.invDate = todayISO();
@@ -307,7 +327,7 @@ export function useBillingState() {
     setCurrentInvoice(copy);
     setIsDirty(true);
     return copy;
-  }, [currentInvoice, settings.nextInvNo]);
+  }, [currentInvoice, settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo]);
 
   const saveCurrentDraft = useCallback(
     (invoiceToSave: InvoiceData) => {
@@ -319,33 +339,51 @@ export function useBillingState() {
         invoiceToSave.advance
       );
 
-      // Point 2: Overwrite Prevention Check
-      // If invoiceToSave.id exists, but its invNo does not match the invoice originally
-      // stored under that ID, the user created a new invoice without clicking '+ New'.
-      // In that case, generate a new id so it never overwrites the previously saved invoice.
-      let effectiveId = invoiceToSave.id || uid('inv');
-      const existingDoc = invoices.find((inv) => inv.id === effectiveId);
-      if (
-        existingDoc &&
-        existingDoc.invNo &&
-        invoiceToSave.invNo &&
-        existingDoc.invNo.trim().toLowerCase() !== invoiceToSave.invNo.trim().toLowerCase()
-      ) {
-        effectiveId = uid('inv');
+      // Preserve ID when editing existing invoice:
+      // If invoiceToSave._isNew is false (or not set) and invoiceToSave.id matches an existing invoice in invoices,
+      // preserve invoiceToSave.id and update in-place.
+      let effectiveId: string;
+      const isExistingInvoice = !invoiceToSave._isNew && invoiceToSave.id && invoices.some((inv) => inv.id === invoiceToSave.id);
+
+      if (isExistingInvoice) {
+        effectiveId = invoiceToSave.id;
+      } else {
+        effectiveId = invoiceToSave.id || uid('inv');
       }
+
+      const isGst = typeof invoiceToSave.isGstInvoice === 'boolean'
+        ? invoiceToSave.isGstInvoice
+        : isInvoiceGST(invoiceToSave);
 
       const data: InvoiceData = {
         ...invoiceToSave,
         id: effectiveId,
+        isGstInvoice: isGst,
         totals,
         updatedAt: new Date().toISOString()
       };
 
-      if (data._isNew || effectiveId !== invoiceToSave.id) {
-        if (data.invNo === settings.nextInvNo) {
-          const next = generateNextInvoiceNumber(settings.nextInvNo);
-          const updatedSettings = { ...settings, nextInvNo: next };
-          saveSettings(updatedSettings);
+      if (data._isNew) {
+        if (isGst) {
+          const currentGstCounter = settings.nextGstInvNo || settings.nextInvNo;
+          if (data.invNo === currentGstCounter) {
+            const nextGst = generateNextInvoiceNumber(data.invNo);
+            const updatedSettings = {
+              ...settings,
+              nextGstInvNo: nextGst,
+              nextInvNo: nextGst
+            };
+            saveSettings(updatedSettings);
+          }
+        } else {
+          if (data.invNo === settings.nextNonGstInvNo) {
+            const nextNonGst = generateNextInvoiceNumber(data.invNo);
+            const updatedSettings = {
+              ...settings,
+              nextNonGstInvNo: nextNonGst
+            };
+            saveSettings(updatedSettings);
+          }
         }
         delete data._isNew;
       }

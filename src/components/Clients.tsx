@@ -4,16 +4,62 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { Loader2, AlertTriangle, Briefcase } from 'lucide-react';
 import { COLLECTIONS, CLIENT_FIELDS, CLIENT_STATUS } from '@/src/config/schema';
+import { 
+  toTitleCase, 
+  formatIndianName, 
+  getClientSafeTimestamp, 
+  resolveClientSalesName 
+} from '@/src/lib/projectUtils';
 
-export default function Clients() {
+interface ClientsProps {
+  users?: any[];
+}
+
+export default function Clients({ users: externalUsers }: ClientsProps = {}) {
   const [clients, setClients] = useState<any[]>([]);
+  const [internalUsers, setInternalUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const users = externalUsers && externalUsers.length > 0 ? externalUsers : internalUsers;
+
   useEffect(() => {
     let unsubscribeClients: (() => void) | undefined;
+    let unsubscribeUsers: (() => void) | undefined;
+    let unsubscribeEmployees: (() => void) | undefined;
 
     try {
+      // If external users not provided, listen to users and employees collections to resolve sales names
+      if (!externalUsers || externalUsers.length === 0) {
+        let usersMap: Record<string, any> = {};
+        let employeesMap: Record<string, any> = {};
+
+        const syncUsers = () => {
+          const map = new Map<string, any>();
+          Object.values(usersMap).forEach((u: any) => {
+            const key = (u.email || u.id || '').toLowerCase().trim();
+            if (key) map.set(key, u);
+          });
+          Object.values(employeesMap).forEach((emp: any) => {
+            const emailKey = (emp.email || '').toLowerCase().trim();
+            const targetKey = emailKey && map.has(emailKey) ? emailKey : (emp.id || '').toLowerCase().trim() || emailKey;
+            const existing = map.get(targetKey) || {};
+            map.set(targetKey, { ...existing, ...emp });
+          });
+          setInternalUsers(Array.from(map.values()));
+        };
+
+        unsubscribeUsers = onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
+          snap.docs.forEach((d) => { usersMap[d.id] = { id: d.id, ...d.data() }; });
+          syncUsers();
+        }, (err) => console.warn('Users listener err:', err));
+
+        unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snap) => {
+          snap.docs.forEach((d) => { employeesMap[d.id] = { id: d.id, ...d.data() }; });
+          syncUsers();
+        }, (err) => console.warn('Employees listener err:', err));
+      }
+
       unsubscribeClients = onSnapshot(
         collection(db, COLLECTIONS.CLIENTS),
         (snapshot) => {
@@ -24,15 +70,27 @@ export default function Clients() {
               companyName: data[CLIENT_FIELDS.COMPANY_NAME] || data.companyName || 'Unknown Company',
               contactPerson: data[CLIENT_FIELDS.CONTACT_PERSON] || data.contactPerson || 'N/A',
               city: data[CLIENT_FIELDS.CITY] || data.city || 'N/A',
-              salesPersonEmail: data[CLIENT_FIELDS.SALES_PERSON_EMAIL] || data.salesPersonEmail || 'N/A',
-              status: data[CLIENT_FIELDS.STATUS] || data.status || 'unknown',
+              salesPersonEmail: data[CLIENT_FIELDS.SALES_PERSON_EMAIL] || data.salesPersonEmail || data.salesEmail || data.assignedSales || data.salesPersonName || '',
+              status: data[CLIENT_FIELDS.STATUS] || data.status || 'approved',
+              createdAt: data[CLIENT_FIELDS.CREATED_AT] || data.createdAt || data.date || data.timestamp || null,
+              date: data.date || null,
+              timestamp: data.timestamp || null,
+              ...data
             };
           });
 
-          // Filter only approved clients
+          // Filter only approved clients (or default unassigned status)
           const approvedClients = clientsData.filter(
-            (client) => client.status === CLIENT_STATUS.APPROVED || String(client.status).toLowerCase() === 'approved'
+            (client) => client.status === CLIENT_STATUS.APPROVED || String(client.status).toLowerCase() === 'approved' || !client.status
           );
+
+          // Default sort newest-first
+          approvedClients.sort((a, b) => {
+            const timeA = getClientSafeTimestamp(a);
+            const timeB = getClientSafeTimestamp(b);
+            if (timeB !== timeA) return timeB - timeA;
+            return String(b.id || '').localeCompare(String(a.id || ''));
+          });
 
           setClients(approvedClients);
           setLoading(false);
@@ -53,8 +111,10 @@ export default function Clients() {
 
     return () => {
       if (unsubscribeClients) unsubscribeClients();
+      if (unsubscribeUsers) unsubscribeUsers();
+      if (unsubscribeEmployees) unsubscribeEmployees();
     };
-  }, []);
+  }, [externalUsers]);
 
   if (loading) {
     return (
@@ -111,17 +171,17 @@ export default function Clients() {
                 <tr key={client.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
                   <td className="py-4 px-6">
                     <span className="font-semibold text-[#D4AF37]">
-                      {client.companyName}
+                      {toTitleCase(client.companyName)}
                     </span>
                   </td>
                   <td className="py-4 px-6 text-gray-800 dark:text-gray-200">
-                    {client.contactPerson}
+                    {formatIndianName(client.contactPerson || '—')}
                   </td>
                   <td className="py-4 px-6 text-gray-700 dark:text-gray-300">
-                    {client.city}
+                    {toTitleCase(client.city || '—')}
                   </td>
-                  <td className="py-4 px-6 text-gray-700 dark:text-gray-300">
-                    {client.salesPersonEmail}
+                  <td className="py-4 px-6 text-gray-700 dark:text-gray-300 font-medium">
+                    {resolveClientSalesName(client.salesPersonEmail, users)}
                   </td>
                   <td className="py-4 px-6">
                     <span className="text-emerald-700 dark:text-green-500 bg-emerald-50 dark:bg-green-500/10 px-2.5 py-1 rounded text-xs font-semibold border border-emerald-200 dark:border-green-500/20">

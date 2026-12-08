@@ -19,7 +19,9 @@ import {
   AlertCircle,
   FileDown,
   Filter,
-  CreditCard
+  CreditCard,
+  Trash2,
+  RotateCcw
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { safeHtml2Canvas } from '@/src/lib/pdfColorSanitizer';
@@ -728,7 +730,7 @@ export const getProjectIncentiveForEmployee = (
   const kw = isZeroOrPositive(rawCap) ? Number(rawCap) : parseFloat(String(rawCap || "0").replace(/[^\d.]/g, "")) || 0;
 
   return {
-    id: `PROJ_INC_${project.id || Math.random().toString(36).substring(2, 8)}`,
+    id: `PROJ_INC_${project.id || project.projectNumber || project.srNumber || project.projectName || 'deliverable'}`,
     date: dateDisplay,
     empId: employee.empId,
     empName: employee.name,
@@ -1196,6 +1198,27 @@ export default function SalaryStudio({
     });
   }, [selectedEmpId, genMonth, genFY, genPayDate, currentEmployee]);
 
+  // ============================================================================
+  // Step 1: Incentive Customization & Exclusion State
+  // ============================================================================
+  const [incentiveOverrides, setIncentiveOverrides] = useState<Record<string, number>>({});
+  const [excludedIncentives, setExcludedIncentives] = useState<string[]>([]);
+
+  // Clear both incentiveOverrides and excludedIncentives whenever employee, month, or FY changes
+  useEffect(() => {
+    setIncentiveOverrides({});
+    setExcludedIncentives([]);
+  }, [selectedEmpId, genMonth, genFY, incentiveEvalMonth]);
+
+  const handleResetDeliverables = () => {
+    setIncentiveOverrides({});
+    setExcludedIncentives([]);
+  };
+
+  const hasIncentiveModifications = useMemo(() => {
+    return excludedIncentives.length > 0 || Object.keys(incentiveOverrides).length > 0;
+  }, [excludedIncentives, incentiveOverrides]);
+
   const incentiveCyclePeriod = useMemo(() => {
     const base = getIncentiveCyclePeriod(genMonth, genFY);
     if (!incentiveEvalMonth || incentiveEvalMonth === 'auto') {
@@ -1396,40 +1419,57 @@ export default function SalaryStudio({
     return Array.from(scopeMap.values());
   }, [canonicalScopes, allActiveIncentives]);
 
-  // Filtered Incentives based on decoupled Scope and Sector with Canonical Normalization (Task 2)
+  // Filtered Incentives based on decoupled Scope and Sector, Exclusions, and Overrides (Step 2)
   const activeIncentives = useMemo(() => {
-    return allActiveIncentives.filter((inc) => {
-      if (selectedScopeFilter && selectedScopeFilter !== 'All Scopes') {
-        const incKey = toCanonicalScopeKey(String(inc.scopeOfWork || ''));
-        const targetKey = toCanonicalScopeKey(selectedScopeFilter);
-        const roleKey = toCanonicalScopeKey(String(inc.role || ''));
-
-        const rawInc = String(inc.scopeOfWork || '').toLowerCase();
-        const rawRole = String(inc.role || '').toLowerCase();
-        const rawTarget = selectedScopeFilter.toLowerCase();
-
-        // Check canonical equality (Detail Design === Detailed Engineering), role match, or string containment
-        const isMatch =
-          incKey === targetKey ||
-          roleKey === targetKey ||
-          rawInc.includes(rawTarget) ||
-          rawRole.includes(rawTarget) ||
-          rawTarget.includes(rawInc);
-
-        if (!isMatch) {
+    return allActiveIncentives
+      .filter((inc) => {
+        // Filter out any deliverable whose inc.id is in excludedIncentives
+        if (excludedIncentives.includes(inc.id)) {
           return false;
         }
-      }
-      if (selectedSectorFilter && selectedSectorFilter !== 'All Sectors') {
-        const sectorStr = String(inc.sector || '').toLowerCase();
-        const targetSector = selectedSectorFilter.toLowerCase();
-        if (!sectorStr.includes(targetSector) && !targetSector.includes(sectorStr)) {
-          return false;
+
+        if (selectedScopeFilter && selectedScopeFilter !== 'All Scopes') {
+          const incKey = toCanonicalScopeKey(String(inc.scopeOfWork || ''));
+          const targetKey = toCanonicalScopeKey(selectedScopeFilter);
+          const roleKey = toCanonicalScopeKey(String(inc.role || ''));
+
+          const rawInc = String(inc.scopeOfWork || '').toLowerCase();
+          const rawRole = String(inc.role || '').toLowerCase();
+          const rawTarget = selectedScopeFilter.toLowerCase();
+
+          // Check canonical equality (Detail Design === Detailed Engineering), role match, or string containment
+          const isMatch =
+            incKey === targetKey ||
+            roleKey === targetKey ||
+            rawInc.includes(rawTarget) ||
+            rawRole.includes(rawTarget) ||
+            rawTarget.includes(rawInc);
+
+          if (!isMatch) {
+            return false;
+          }
         }
-      }
-      return true;
-    });
-  }, [allActiveIncentives, selectedScopeFilter, selectedSectorFilter]);
+        if (selectedSectorFilter && selectedSectorFilter !== 'All Sectors') {
+          const sectorStr = String(inc.sector || '').toLowerCase();
+          const targetSector = selectedSectorFilter.toLowerCase();
+          if (!sectorStr.includes(targetSector) && !targetSector.includes(sectorStr)) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((inc) => {
+        // If incentiveOverrides[inc.id] is defined and non-negative, override inc.amount with that custom value
+        const override = incentiveOverrides[inc.id];
+        if (override !== undefined && override !== null && override >= 0) {
+          return {
+            ...inc,
+            amount: override
+          };
+        }
+        return inc;
+      });
+  }, [allActiveIncentives, selectedScopeFilter, selectedSectorFilter, excludedIncentives, incentiveOverrides]);
   const totalIncentiveAmount = useMemo(() => {
     return activeIncentives.reduce((sum, inc) => sum + (Number(inc.amount) || 0), 0);
   }, [activeIncentives]);
@@ -2153,9 +2193,22 @@ export default function SalaryStudio({
                     Calculated from verified project assignments ({activeIncentives.length} deliverables)
                   </span>
                 </div>
-                <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                  Total: {formatCurrency(totalIncentiveAmount)}
-                </span>
+                <div className="flex items-center gap-3">
+                  {(excludedIncentives.length > 0 || Object.keys(incentiveOverrides).length > 0) && (
+                    <button
+                      type="button"
+                      onClick={handleResetDeliverables}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-[#D4AF37] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+                      title="Restore all original project deliverables and commission amounts"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Deliverables</span>
+                    </button>
+                  )}
+                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                    Total: {formatCurrency(totalIncentiveAmount)}
+                  </span>
+                </div>
               </div>
 
               {/* Scope & Sector Decoupled Filters */}
@@ -2195,7 +2248,21 @@ export default function SalaryStudio({
               <div className="overflow-x-auto">
                 {activeIncentives.length === 0 ? (
                   <div className="py-6 text-center text-xs text-gray-500">
-                    No matching project commissions found for {currentEmployee?.name} in {incentiveCyclePeriod.month}.
+                    {excludedIncentives.length > 0 ? (
+                      <div className="space-y-2">
+                        <p>All project deliverables have been excluded for {currentEmployee?.name} in {incentiveCyclePeriod.month}.</p>
+                        <button
+                          type="button"
+                          onClick={handleResetDeliverables}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold text-[#D4AF37] hover:underline"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset Deliverables</span>
+                        </button>
+                      </div>
+                    ) : (
+                      `No matching project commissions found for ${currentEmployee?.name} in ${incentiveCyclePeriod.month}.`
+                    )}
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs whitespace-nowrap">
@@ -2204,16 +2271,59 @@ export default function SalaryStudio({
                         <th className="pb-2 px-2">Project</th>
                         <th className="pb-2 px-2">Client</th>
                         <th className="pb-2 px-2 text-right">kW</th>
-                        <th className="pb-2 px-2 text-right">Commission</th>
+                        <th className="pb-2 px-2 text-right">Commission (₹)</th>
+                        <th className="pb-2 px-2 text-center w-12">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
                       {activeIncentives.map((inc, i) => (
-                        <tr key={inc.id || i}>
-                          <td className="py-2 px-2 font-medium text-gray-900 dark:text-white">{inc.project}</td>
+                        <tr key={inc.id || i} className="hover:bg-gray-50/60 dark:hover:bg-[#252525]/60 transition-colors">
+                          <td className="py-2 px-2 font-medium text-gray-900 dark:text-white">
+                            <div>{inc.project}</div>
+                            {inc.role && (
+                              <div className="text-[10px] text-gray-400 font-normal">{inc.role}</div>
+                            )}
+                          </td>
                           <td className="py-2 px-2 text-gray-600 dark:text-gray-400">{inc.client}</td>
                           <td className="py-2 px-2 text-right font-mono text-gray-600 dark:text-gray-400">{inc.kw} kW</td>
-                          <td className="py-2 px-2 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatCurrency(inc.amount)}</td>
+                          <td className="py-2 px-2 text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <span className="text-gray-400 font-mono text-[11px]">₹</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={incentiveOverrides[inc.id] ?? inc.amount}
+                                onChange={(e) => {
+                                  const valStr = e.target.value;
+                                  if (valStr === '') {
+                                    setIncentiveOverrides((prev) => ({ ...prev, [inc.id]: 0 }));
+                                  } else {
+                                    const num = parseFloat(valStr);
+                                    if (!isNaN(num) && num >= 0) {
+                                      setIncentiveOverrides((prev) => ({ ...prev, [inc.id]: num }));
+                                    }
+                                  }
+                                }}
+                                className={`w-24 px-2 py-1 text-right text-xs font-mono font-bold rounded border focus:outline-none focus:ring-1 focus:ring-[#D4AF37] focus:border-[#D4AF37] transition-all ${
+                                  inc.id in incentiveOverrides
+                                    ? 'text-amber-600 dark:text-[#D4AF37] bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-600/50'
+                                    : 'text-emerald-600 dark:text-emerald-400 bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40'
+                                }`}
+                                title={inc.id in incentiveOverrides ? `Custom amount (Original: ₹${allActiveIncentives.find(a => a.id === inc.id)?.amount ?? inc.amount})` : 'Edit commission amount'}
+                              />
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setExcludedIncentives((prev) => (prev.includes(inc.id) ? prev : [...prev, inc.id]))}
+                              className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+                              title="Exclude deliverable from salary slip"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-500 hover:text-rose-700" />
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

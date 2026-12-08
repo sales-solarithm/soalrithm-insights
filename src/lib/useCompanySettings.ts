@@ -36,11 +36,31 @@ export interface CompanySettings {
   logo: string | null;
   signature: string | null;
   stamp: string | null;
-  bank: CompanyBankSettings;
+  bank: CompanyBankSettings; // Backward-compatibility fallback
+  gstBank: CompanyBankSettings; // Dedicated account for GST Tax Invoices
+  nonGstBank: CompanyBankSettings; // Dedicated account for Non-GST Commercial Invoices
   updatedAt?: string;
 }
 
 export function defaultCompanySettings(): CompanySettings {
+  const defaultGstBank: CompanyBankSettings = {
+    name: 'Bank Of Baroda',
+    acc: '34670100017957',
+    accName: 'Solarithm Consultancy',
+    ifsc: 'BARB0KAMREJ',
+    upi: 'solarithm@okaxis',
+    branch: 'Kamrej Branch',
+  };
+
+  const defaultNonGstBank: CompanyBankSettings = {
+    name: 'State Bank of India',
+    acc: '41238910002134',
+    accName: 'Solarithm Design And Engineering',
+    ifsc: 'SBIN0001234',
+    upi: 'solarithm.commercial@sbi',
+    branch: 'Surat Main Branch',
+  };
+
   return {
     companyName: 'Solarithm Design And Engineering',
     tagline: 'Smart Design, Sustainable Power',
@@ -56,14 +76,27 @@ export function defaultCompanySettings(): CompanySettings {
     logo: null,
     signature: null,
     stamp: null,
-    bank: {
-      name: 'Bank Of Baroda',
-      acc: '34670100017957',
-      accName: 'Solarithm Consultancy',
-      ifsc: 'BARB0KAMREJ',
-      upi: 'solarithm@okaxis',
-      branch: 'Kamrej Branch',
-    },
+    bank: defaultGstBank,
+    gstBank: defaultGstBank,
+    nonGstBank: defaultNonGstBank,
+  };
+}
+
+/**
+ * Normalizes a bank configuration payload into a sanitized CompanyBankSettings object.
+ */
+export function normalizeCompanyBank(rawBank: any, defaultBank: CompanyBankSettings): CompanyBankSettings {
+  if (!rawBank || typeof rawBank !== 'object') return { ...defaultBank };
+  const rawIfsc = safeStringIdentifier(rawBank.ifsc ?? defaultBank.ifsc).toUpperCase().trim();
+  return {
+    name: String(rawBank.name ?? defaultBank.name).trim(),
+    acc: safeStringIdentifier(rawBank.acc ?? defaultBank.acc).trim(),
+    accName: rawBank.accName
+      ? String(rawBank.accName).replace(/solarithhm/gi, 'Solarithm').trim()
+      : (defaultBank.accName || '').trim(),
+    ifsc: rawIfsc,
+    upi: rawBank.upi ? String(rawBank.upi).trim() : (defaultBank.upi || '').trim(),
+    branch: rawBank.branch ? String(rawBank.branch).trim() : (defaultBank.branch || '').trim(),
   };
 }
 
@@ -81,7 +114,11 @@ export function normalizeCompanySettings(raw: any): CompanySettings {
   const rawCin = raw.cin !== undefined && raw.cin !== null
     ? safeStringIdentifier(raw.cin).toUpperCase().trim()
     : defaults.cin;
-  const rawIfsc = safeStringIdentifier(raw.bank?.ifsc ?? defaults.bank.ifsc).toUpperCase().trim();
+
+  // Backward compatibility: If gstBank is missing, use legacy raw.bank or default
+  const legacyBank = raw.bank || defaults.bank;
+  const gstBank = normalizeCompanyBank(raw.gstBank || legacyBank, defaults.gstBank);
+  const nonGstBank = normalizeCompanyBank(raw.nonGstBank || defaults.nonGstBank, defaults.nonGstBank);
 
   return {
     ...defaults,
@@ -101,17 +138,9 @@ export function normalizeCompanySettings(raw: any): CompanySettings {
     logo: raw.logo ?? null,
     signature: raw.signature ?? null,
     stamp: raw.stamp ?? null,
-    bank: {
-      ...defaults.bank,
-      ...(raw.bank || {}),
-      name: String(raw.bank?.name ?? defaults.bank.name).trim(),
-      // Enforce string integrity on banking numbers
-      acc: safeStringIdentifier(raw.bank?.acc ?? defaults.bank.acc).trim(),
-      accName: raw.bank?.accName ? String(raw.bank.accName).replace(/solarithhm/gi, 'Solarithm').trim() : (defaults.bank.accName || '').trim(),
-      ifsc: rawIfsc,
-      upi: raw.bank?.upi ? String(raw.bank.upi).trim() : (defaults.bank.upi || '').trim(),
-      branch: raw.bank?.branch ? String(raw.bank.branch).trim() : (defaults.bank.branch || '').trim(),
-    },
+    bank: gstBank, // Keep legacy bank in sync with gstBank
+    gstBank,
+    nonGstBank,
     updatedAt: raw.updatedAt ? String(raw.updatedAt) : undefined,
   };
 }

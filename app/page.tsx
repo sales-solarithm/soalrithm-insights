@@ -86,7 +86,15 @@ import {
   resolveEffectivePricingCategory,
   toCanonicalScopeKey,
   normalizeSubService,
-  evaluateSubscriptionCoverage
+  evaluateSubscriptionCoverage,
+  getEmployeeNameEnhanced,
+  formatTwoPartName,
+  areIndianNamesMatching,
+  isGenericSalesEmail,
+  getClientSafeTimestamp,
+  resolveClientSalesName,
+  doesClientMatchSalesRep,
+  buildClientSalesOptions
 } from '@/src/lib/projectUtils';
 import BillingModule from '@/src/components/Billing';
 import CompanySettingsView from '@/src/components/CompanySettingsView';
@@ -137,8 +145,66 @@ export default function DashboardPage() {
   const PROJECTS_DIRECTORY_PAGE_SIZE = 15;
   const [expensePeriod, setExpensePeriod] = useState<'monthly' | 'quarterly' | 'yearly' | 'all'>('monthly');
 
-  // Pricing Rules Filter States
+  // Pricing Rules & Clients Filter States
   const [clientSearchTerm, setClientSearchTerm] = useState('');
+  const [clientSalesFilter, setClientSalesFilter] = useState<string>('all');
+
+  // Unique sales representatives for Clients Directory (clean 2-part names, deduplicated, excluding generic emails)
+  const clientSalesOptions = useMemo(() => {
+    return buildClientSalesOptions(clients, users);
+  }, [clients, users]);
+
+  // Filtered & Newest-First Sorted Clients
+  const displayedClients = useMemo(() => {
+    const q = clientSearchTerm.trim().toLowerCase();
+    return clients
+      .filter((client) => {
+        // Sales filter
+        if (clientSalesFilter !== 'all') {
+          const selectedRep = clientSalesOptions.find(
+            (r) => r.name.toLowerCase() === clientSalesFilter.toLowerCase()
+          );
+          if (selectedRep) {
+            if (!doesClientMatchSalesRep(client, selectedRep.name, selectedRep.emails, users)) {
+              return false;
+            }
+          } else {
+            // Direct fallback by name or email
+            if (!doesClientMatchSalesRep(client, clientSalesFilter, [clientSalesFilter], users)) {
+              return false;
+            }
+          }
+        }
+
+        // Search term across companyName, contactPerson, city, gstin, phone, email, and sales rep
+        if (!q) return true;
+        const companyName = String(client.companyName || '').toLowerCase();
+        const contactPerson = String(client.contactPerson || '').toLowerCase();
+        const city = String(client.city || '').toLowerCase();
+        const gstin = String(client.gstin || '').toLowerCase();
+        const phone = String(client.phone || client.mobile || '').toLowerCase();
+        const email = String(client.email || '').toLowerCase();
+        const rawSales = String(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName || '').toLowerCase();
+        const resolvedSales = resolveClientSalesName(rawSales, users).toLowerCase();
+
+        return (
+          companyName.includes(q) ||
+          contactPerson.includes(q) ||
+          city.includes(q) ||
+          gstin.includes(q) ||
+          phone.includes(q) ||
+          email.includes(q) ||
+          rawSales.includes(q) ||
+          resolvedSales.includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const timeA = getClientSafeTimestamp(a);
+        const timeB = getClientSafeTimestamp(b);
+        if (timeB !== timeA) return timeB - timeA;
+        return String(b.id || '').localeCompare(String(a.id || ''));
+      });
+  }, [clients, users, clientSearchTerm, clientSalesFilter, clientSalesOptions]);
 
   // Modal states
   const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
@@ -2323,15 +2389,35 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={clientSearchTerm}
-                      onChange={(e) => setClientSearchTerm(e.target.value)}
-                      placeholder="Search company, contact, city, GSTIN..."
-                      className="bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] rounded-lg pl-9 pr-4 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] w-64 sm:w-80"
-                    />
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                        Sales Rep:
+                      </label>
+                      <select
+                        value={clientSalesFilter}
+                        onChange={(e) => setClientSalesFilter(e.target.value)}
+                        className="bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                      >
+                        <option value="all">All Sales Reps ({clientSalesOptions.length})</option>
+                        {clientSalesOptions.map((rep) => (
+                          <option key={rep.name} value={rep.name}>
+                            {rep.name} ({rep.clientCount})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={clientSearchTerm}
+                        onChange={(e) => setClientSearchTerm(e.target.value)}
+                        placeholder="Search company, contact, city, GSTIN..."
+                        className="bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] rounded-lg pl-9 pr-4 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] w-64 sm:w-80"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -2346,31 +2432,43 @@ export default function DashboardPage() {
                           <th className="pb-3 px-4 font-semibold">Email</th>
                           <th className="pb-3 px-4 font-semibold">City</th>
                           <th className="pb-3 px-4 font-semibold">GSTIN</th>
+                          <th className="pb-3 px-4 font-semibold">Sales Representative</th>
                           <th className="pb-3 px-4 font-semibold">Pricing Tier</th>
                           <th className="pb-3 px-4 font-semibold text-center">Status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
-                        {clients.map((client, idx) => (
-                          <tr key={client.id || idx} className="hover:bg-gray-50 dark:hover:bg-[#252525] transition-colors">
-                            <td className="py-3 px-4 font-bold text-[#D4AF37]">{toTitleCase(client.companyName)}</td>
-                            <td className="py-3 px-4 text-gray-800 dark:text-gray-200">{formatIndianName(client.contactPerson || '—')}</td>
-                            <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400">{client.phone || client.mobile || '—'}</td>
-                            <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400 text-[11px]">{client.email || '—'}</td>
-                            <td className="py-3 px-4 text-gray-700 dark:text-gray-300">{toTitleCase(client.city || '—')}</td>
-                            <td className="py-3 px-4 font-mono text-gray-700 dark:text-gray-300">{client.gstin || '—'}</td>
-                            <td className="py-3 px-4">
-                              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] text-gray-700 dark:text-gray-300">
-                                {client.pricingCategory || 'T1'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-center">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                                Approved
-                              </span>
+                        {displayedClients.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="py-8 text-center text-gray-500 dark:text-gray-400">
+                              No clients match the selected search or sales rep filter.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          displayedClients.map((client, idx) => (
+                            <tr key={client.id || idx} className="hover:bg-gray-50 dark:hover:bg-[#252525] transition-colors">
+                              <td className="py-3 px-4 font-bold text-[#D4AF37]">{toTitleCase(client.companyName)}</td>
+                              <td className="py-3 px-4 text-gray-800 dark:text-gray-200">{formatIndianName(client.contactPerson || '—')}</td>
+                              <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400">{client.phone || client.mobile || '—'}</td>
+                              <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400 text-[11px]">{client.email || '—'}</td>
+                              <td className="py-3 px-4 text-gray-700 dark:text-gray-300">{toTitleCase(client.city || '—')}</td>
+                              <td className="py-3 px-4 font-mono text-gray-700 dark:text-gray-300">{client.gstin || '—'}</td>
+                              <td className="py-3 px-4 text-gray-700 dark:text-gray-300 font-medium">
+                                {resolveClientSalesName(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName, users)}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] text-gray-700 dark:text-gray-300">
+                                  {client.pricingCategory || 'T1'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                  Approved
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>

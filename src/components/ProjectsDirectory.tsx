@@ -421,14 +421,15 @@ export default function ProjectsDirectory({
 
         if (selectedMonth !== 'all') {
           const mIdx = d.getMonth(); // 0-11
-          const m1Idx = mIdx + 1; // 1-12
-          const mName = d.toLocaleString('en-US', { month: 'long' }).toLowerCase();
           const targetM = String(selectedMonth).trim().toLowerCase();
-          const matchesMonth =
-            targetM === String(mIdx) ||
-            targetM === String(m1Idx) ||
-            targetM === mName ||
-            mName.startsWith(targetM);
+          const isNumeric = !isNaN(Number(targetM));
+          let matchesMonth = false;
+          if (isNumeric) {
+            matchesMonth = mIdx === Number(targetM);
+          } else {
+            const mName = d.toLocaleString('en-US', { month: 'long' }).toLowerCase();
+            matchesMonth = mName === targetM || mName.startsWith(targetM);
+          }
           if (!matchesMonth) return false;
         }
       }
