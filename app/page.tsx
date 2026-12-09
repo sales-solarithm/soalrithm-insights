@@ -253,6 +253,7 @@ export default function DashboardPage() {
     let unsubscribeCommissions: (() => void) | undefined;
     let unsubscribeInvoices: (() => void) | undefined;
     let unsubscribeSalaryHistory: (() => void) | undefined;
+    let unsubscribeSalarySlips: (() => void) | undefined;
     let unsubscribeExpenses: (() => void) | undefined;
     let unsubscribeIncomes: (() => void) | undefined;
 
@@ -388,14 +389,29 @@ export default function DashboardPage() {
         console.warn("Firestore commissions listener error:", err);
       });
 
+      let slipsFromHistory: any[] = [];
+      let slipsFromSlips: any[] = [];
+      const syncSalaryRecords = () => {
+        const mergedMap = new Map<string, any>();
+        [...slipsFromHistory, ...slipsFromSlips].forEach((item) => {
+          const key = item.slipNo || item.id;
+          if (key) mergedMap.set(String(key), item);
+        });
+        setSalaryHistory(Array.from(mergedMap.values()));
+      };
+
       unsubscribeSalaryHistory = onSnapshot(collection(db, 'salaryHistory'), (snapshot) => {
-        const salaryData = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-        setSalaryHistory(salaryData);
+        slipsFromHistory = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        syncSalaryRecords();
       }, (err) => {
         console.warn("Firestore salaryHistory listener error:", err);
+      });
+
+      unsubscribeSalarySlips = onSnapshot(collection(db, 'salarySlips'), (snapshot) => {
+        slipsFromSlips = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        syncSalaryRecords();
+      }, (err) => {
+        console.warn("Firestore salarySlips listener notice:", err);
       });
 
       // Solarithm Flow: Operational Expenses Outflows
@@ -424,6 +440,7 @@ export default function DashboardPage() {
       if (unsubscribeProposals) unsubscribeProposals();
       if (unsubscribeCommissions) unsubscribeCommissions();
       if (unsubscribeSalaryHistory) unsubscribeSalaryHistory();
+      if (unsubscribeSalarySlips) unsubscribeSalarySlips();
       if (unsubscribeExpenses) unsubscribeExpenses();
       if (unsubscribeIncomes) unsubscribeIncomes();
     };
@@ -1205,7 +1222,14 @@ export default function DashboardPage() {
     return projectsDirectoryFilteredSorted.slice(start, start + PROJECTS_DIRECTORY_PAGE_SIZE);
   }, [projectsDirectoryFilteredSorted, projectsDirectoryPageSafe]);
 
-  // Enterprise Financial Metrics Engine (Consolidated Projects + Solarithm Flow Treasury)
+  const selectedMonthShortName = useMemo(() => {
+    if (selectedMonth === 'all') return 'SELECTED PERIOD';
+    const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const idx = Number(selectedMonth);
+    return monthNames[idx] || 'PERIOD';
+  }, [selectedMonth]);
+
+  // Enterprise Financial Metrics Engine (Consolidated Projects + Solarithm Flow Treasury + Non-Commission Payroll Overheads)
   const financialMetrics = useMemo(() => {
     const now = new Date();
     const currentMonth = now.getMonth();
@@ -1213,126 +1237,214 @@ export default function DashboardPage() {
     const currentQuarter = Math.floor(currentMonth / 3);
     const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
 
-    let monthlyRevenue = 0;
-    let yearlyRevenue = 0;
+    let periodProjectRevenue = 0;
+    let periodProjectCommissions = 0;
     let totalRevenueAllTime = 0;
-
-    let monthlyExpenses = 0;
-    let quarterlyExpenses = 0;
-    let yearlyExpenses = 0;
     let totalExpensesAllTime = 0;
+    let yearlyRevenue = 0;
+    let yearlyExpenses = 0;
+    let quarterlyExpenses = 0;
 
     const clientRevenueMap: Record<string, { revenue: number; projectCount: number }> = {};
 
-    // 1. Project Invoiced Revenue & Commission Outflows
+    // 1. Project Invoiced Revenue & Commission Outflows from filteredFinancialProjects (strictly for selected time window)
     filteredFinancialProjects.forEach((p) => {
       const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount ?? p.totalCost);
       const desComm = safeNumber(p.designerCommission);
       const salesComm = safeNumber(p.salesCommission);
       const totalCommExp = safeNumber(p.totalCommissionExpense ?? (desComm + salesComm));
-      
-      const projectRevenue = cost;
-      const projectExpense = totalCommExp;
 
-      const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : currentYear;
-      const projMonth = d ? d.getMonth() : currentMonth;
-      const projQuarter = d ? Math.floor(projMonth / 3) : currentQuarter;
-
-      totalRevenueAllTime += projectRevenue;
-      totalExpensesAllTime += projectExpense;
-
-      const isTargetYear = selectedYear !== 'all' ? (projYear === targetYear) : (projYear === currentYear);
-
-      if (isTargetYear) {
-        yearlyRevenue += projectRevenue;
-        yearlyExpenses += projectExpense;
-
-        if (projQuarter === currentQuarter) {
-          quarterlyExpenses += projectExpense;
-        }
-
-        if (projMonth === currentMonth) {
-          monthlyRevenue += projectRevenue;
-          monthlyExpenses += projectExpense;
-        }
-      }
+      periodProjectRevenue += cost;
+      periodProjectCommissions += totalCommExp;
 
       const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
       if (!clientRevenueMap[clientName]) {
         clientRevenueMap[clientName] = { revenue: 0, projectCount: 0 };
       }
-      clientRevenueMap[clientName].revenue += projectRevenue;
+      clientRevenueMap[clientName].revenue += cost;
       clientRevenueMap[clientName].projectCount += 1;
     });
 
+    // 1b. Calculate All-Time & YTD Project Revenue & Commissions from all financialProjects
+    financialProjects.forEach((p) => {
+      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount ?? p.totalCost);
+      const desComm = safeNumber(p.designerCommission);
+      const salesComm = safeNumber(p.salesCommission);
+      const totalCommExp = safeNumber(p.totalCommissionExpense ?? (desComm + salesComm));
+
+      totalRevenueAllTime += cost;
+      totalExpensesAllTime += totalCommExp;
+
+      const d = getProjectDate(p);
+      const pYear = d ? d.getFullYear() : currentYear;
+      const pMonth = d ? d.getMonth() : currentMonth;
+      const pQuarter = d ? Math.floor(pMonth / 3) : currentQuarter;
+
+      const isTargetYear = selectedYear !== 'all' ? (pYear === targetYear) : (pYear === currentYear);
+      if (isTargetYear) {
+        yearlyRevenue += cost;
+        yearlyExpenses += totalCommExp;
+
+        if (pQuarter === currentQuarter) {
+          quarterlyExpenses += totalCommExp;
+        }
+      }
+    });
+
     // 2. Solarithm Flow: Operational Expenses Outflows (/expenses)
+    // Exclude commission settlements / invoice payouts to prevent double-counting against project commissions
+    let periodOperationalExpenses = 0;
     operationalExpenses.forEach((exp: any) => {
+      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
+      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
+      const isCommissionOrPayout = 
+        cat.includes('commission') ||
+        cat.includes('incentive') ||
+        cat.includes('invoice payout') ||
+        cat.includes('project payout') ||
+        desc.includes('commission') ||
+        desc.includes('incentive') ||
+        desc.includes('invoice payout') ||
+        desc.includes('designer commission') ||
+        desc.includes('sales commission');
+
+      if (isCommissionOrPayout) return; // Exclude duplicate commission settlements
+
       const amount = Number(exp.amount) || Number(exp.total) || Number(exp.value) || 0;
       if (amount <= 0) return;
+
+      totalExpensesAllTime += amount;
 
       const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
       const expYear = d ? d.getFullYear() : currentYear;
       const expMonth = d ? d.getMonth() : currentMonth;
       const expQuarter = d ? Math.floor(expMonth / 3) : currentQuarter;
 
-      totalExpensesAllTime += amount;
-
-      const isTargetYear = selectedYear !== 'all' ? (expYear === targetYear) : (expYear === currentYear);
-      if (isTargetYear) {
+      const matchesYear = selectedYear !== 'all' ? (expYear === targetYear) : (expYear === currentYear);
+      if (matchesYear) {
         yearlyExpenses += amount;
-
         if (expQuarter === currentQuarter) {
           quarterlyExpenses += amount;
         }
+      }
 
-        if (expMonth === currentMonth) {
-          monthlyExpenses += amount;
-        }
+      // Check if expense matches the selected time filter (selectedMonth and selectedYear)
+      let matchesPeriod = true;
+      if (selectedYear !== 'all' && expYear !== targetYear) matchesPeriod = false;
+      if (selectedMonth !== 'all' && expMonth !== Number(selectedMonth)) matchesPeriod = false;
+
+      if (matchesPeriod) {
+        periodOperationalExpenses += amount;
       }
     });
 
     // 3. Solarithm Flow: Direct Revenue Inflows (/incomes)
     // Filter out entries with linkedInvoiceId to prevent double-counting invoice settlements
+    let periodOperationalIncomes = 0;
     operationalIncomes.forEach((inc: any) => {
       if (inc.linkedInvoiceId || inc.invoiceId) return;
 
       const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
       if (amount <= 0) return;
 
+      totalRevenueAllTime += amount;
+
       const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
       const incYear = d ? d.getFullYear() : currentYear;
       const incMonth = d ? d.getMonth() : currentMonth;
 
-      totalRevenueAllTime += amount;
-
-      const isTargetYear = selectedYear !== 'all' ? (incYear === targetYear) : (incYear === currentYear);
-      if (isTargetYear) {
+      const matchesYear = selectedYear !== 'all' ? (incYear === targetYear) : (incYear === currentYear);
+      if (matchesYear) {
         yearlyRevenue += amount;
+      }
 
-        if (incMonth === currentMonth) {
-          monthlyRevenue += amount;
-        }
+      let matchesPeriod = true;
+      if (selectedYear !== 'all' && incYear !== targetYear) matchesPeriod = false;
+      if (selectedMonth !== 'all' && incMonth !== Number(selectedMonth)) matchesPeriod = false;
+
+      if (matchesPeriod) {
+        periodOperationalIncomes += amount;
       }
     });
 
-    // Handle fallback scenarios when filtering by all years
-    if (yearlyRevenue === 0 && totalRevenueAllTime > 0 && selectedYear === 'all') {
+    // 4. Payroll Overhead from Salary Slips (ONLY non-commission: Base Salary + Allowances + Bonuses, strictly excluding earnings.incentive)
+    let periodPayrollOverhead = 0;
+    salaryHistory.forEach((rec: any) => {
+      const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
+      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? 0) +
+                         safeNumber(rec.earnings?.hra ?? 0) +
+                         safeNumber(rec.earnings?.conveyance ?? 0) +
+                         safeNumber(rec.earnings?.da ?? 0);
+      const bonus = safeNumber(rec.bonus ?? rec.earnings?.bonus ?? 0);
+      let nonCommissionPayroll = basic + allowances + bonus;
+
+      if (nonCommissionPayroll === 0 && (rec.gross || rec.grossEarnings || rec.grossSalary || rec.netPayable || rec.net)) {
+        const gross = safeNumber(rec.gross ?? rec.grossEarnings ?? rec.grossSalary ?? rec.netPayable ?? rec.net);
+        const comm = safeNumber(rec.earnings?.incentive ?? rec.commissions ?? rec.incentive ?? 0);
+        nonCommissionPayroll = Math.max(0, gross - comm);
+      }
+
+      if (nonCommissionPayroll <= 0) return;
+
+      totalExpensesAllTime += nonCommissionPayroll;
+
+      const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
+      let recYear: number = d ? d.getFullYear() : currentYear;
+      let recMonth: number = d ? d.getMonth() : currentMonth;
+
+      if (rec.year && !isNaN(Number(rec.year))) {
+        recYear = Number(rec.year);
+      } else if (rec.fy || rec.financialYear) {
+        const fyStr = String(rec.fy || rec.financialYear);
+        const m = fyStr.match(/(\d{4})/);
+        if (m) recYear = parseInt(m[1], 10);
+      }
+
+      if (rec.month !== undefined && rec.month !== null) {
+        if (typeof rec.month === 'number') {
+          recMonth = rec.month;
+        } else if (typeof rec.month === 'string') {
+          const parsedM = parseInt(rec.month, 10);
+          if (!isNaN(parsedM)) {
+            recMonth = parsedM;
+          } else {
+            const monthNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+            const idx = monthNames.indexOf(rec.month.toLowerCase().trim());
+            if (idx !== -1) recMonth = idx;
+          }
+        }
+      }
+
+      const recQuarter = Math.floor(recMonth / 3);
+      const matchesYear = selectedYear !== 'all' ? (recYear === targetYear) : (recYear === currentYear);
+      if (matchesYear) {
+        yearlyExpenses += nonCommissionPayroll;
+        if (recQuarter === currentQuarter) {
+          quarterlyExpenses += nonCommissionPayroll;
+        }
+      }
+
+      let matchesPeriod = true;
+      if (selectedYear !== 'all' && recYear !== targetYear) matchesPeriod = false;
+      if (selectedMonth !== 'all' && recMonth !== Number(selectedMonth)) matchesPeriod = false;
+
+      if (matchesPeriod) {
+        periodPayrollOverhead += nonCommissionPayroll;
+      }
+    });
+
+    // 5. Total Net Inflows, Outflows, and Net Profit
+    // Total Net Outflows strictly equal: Project Commissions + Base Fixed Payroll + General Operational Overheads
+    const periodRevenue = periodProjectRevenue + periodOperationalIncomes;
+    const periodExpenses = periodProjectCommissions + periodPayrollOverhead + periodOperationalExpenses;
+    const netProfitPeriod = periodRevenue - periodExpenses;
+
+    if (selectedYear === 'all') {
       yearlyRevenue = totalRevenueAllTime;
-    }
-    if (yearlyExpenses === 0 && totalExpensesAllTime > 0 && selectedYear === 'all') {
       yearlyExpenses = totalExpensesAllTime;
     }
 
-    if (yearlyExpenses === 0 && salaryHistory.length > 0) {
-      salaryHistory.forEach((rec: any) => {
-        const comm = safeNumber(rec.incentive ?? rec.commission ?? rec.incentiveAmount);
-        if (comm > 0) {
-          yearlyExpenses += comm;
-          totalExpensesAllTime += comm;
-        }
-      });
-    }
+    const netProfitYearly = yearlyRevenue - yearlyExpenses;
 
     let topClient = { name: 'None', revenue: 0, projectCount: 0 };
     Object.entries(clientRevenueMap).forEach(([name, data]) => {
@@ -1341,22 +1453,27 @@ export default function DashboardPage() {
       }
     });
 
-    // Net Profit = (Total Invoiced Revenue + Direct Inflows) - (Commissions + Operational Expenses)
-    const netProfitYearly = yearlyRevenue - yearlyExpenses;
     const projectCount = filteredFinancialProjects.length;
-    const avgCostPerProject = projectCount > 0 ? totalRevenueAllTime / projectCount : 0;
-    const avgExpensePerProject = projectCount > 0 ? totalExpensesAllTime / projectCount : 0;
-    
+    const avgCostPerProject = projectCount > 0 ? periodProjectRevenue / projectCount : 0;
+    const avgExpensePerProject = projectCount > 0 ? periodExpenses / projectCount : 0;
     const totalApprovedClients = clients.filter(c => String(c.status).toLowerCase() === 'approved').length || clients.length;
 
     return {
-      monthlyRevenue,
+      periodRevenue,
+      periodExpenses,
+      periodProjectRevenue,
+      periodProjectCommissions,
+      periodPayrollOverhead,
+      periodOperationalExpenses,
+      periodOperationalIncomes,
+      monthlyRevenue: periodRevenue, // Backwards-compatible alias for selected period
       yearlyRevenue,
       totalRevenueAllTime,
-      monthlyExpenses,
+      monthlyExpenses: periodExpenses, // Backwards-compatible alias for selected period
       quarterlyExpenses,
       yearlyExpenses,
       totalExpensesAllTime,
+      netProfitPeriod,
       netProfitYearly,
       topClient,
       totalProjectsCount: projectCount,
@@ -1364,7 +1481,7 @@ export default function DashboardPage() {
       avgCostPerProject,
       avgExpensePerProject,
     };
-  }, [filteredFinancialProjects, operationalExpenses, operationalIncomes, clients, salaryHistory, selectedYear]);
+  }, [filteredFinancialProjects, financialProjects, operationalExpenses, operationalIncomes, clients, salaryHistory, selectedYear, selectedMonth]);
 
   const currentMonthName = new Date().toLocaleString('default', { month: 'short' });
   const currentYearNum = new Date().getFullYear();
@@ -1374,12 +1491,12 @@ export default function DashboardPage() {
     switch (expensePeriod) {
       case 'monthly':
         return { 
-          value: financialMetrics.monthlyExpenses > 0 ? financialMetrics.monthlyExpenses : financialMetrics.yearlyExpenses, 
-          label: `${currentMonthName} Expenses` 
+          value: financialMetrics.periodExpenses, 
+          label: `${selectedMonthShortName} Expenses` 
         };
       case 'quarterly':
         return { 
-          value: financialMetrics.quarterlyExpenses > 0 ? financialMetrics.quarterlyExpenses : financialMetrics.yearlyExpenses, 
+          value: financialMetrics.quarterlyExpenses > 0 ? financialMetrics.quarterlyExpenses : financialMetrics.periodExpenses, 
           label: `Q${currentQuarterNum} Expenses` 
         };
       case 'yearly':
@@ -1394,25 +1511,32 @@ export default function DashboardPage() {
           label: 'All-Time Expenses' 
         };
     }
-  }, [expensePeriod, financialMetrics, currentMonthName, currentYearNum, currentQuarterNum, selectedYear]);
+  }, [expensePeriod, financialMetrics, selectedMonthShortName, currentQuarterNum, selectedYear, currentYearNum]);
 
   const invoiceMetrics = useMemo(() => {
-    const now = new Date();
-    const curMonth = now.getMonth();
-    const curYear = now.getFullYear();
+    // 1. Invoices within selected period
+    const periodInvoices = invoices.filter((inv) => {
+      if (selectedMonth === 'all' && selectedYear === 'all') return true;
+      const d = parseSafeDate(inv.invDate || inv.date || inv.createdAt);
+      if (!d) return selectedMonth === 'all' && selectedYear === 'all';
+      if (selectedYear !== 'all' && d.getFullYear() !== Number(selectedYear)) return false;
+      if (selectedMonth !== 'all' && d.getMonth() !== Number(selectedMonth)) return false;
+      return true;
+    });
 
-    const unpaidInvoices = invoices.filter(
+    const unpaidPeriodInvoices = periodInvoices.filter(
       (inv) => String(inv.status || '').toLowerCase().trim() !== 'paid'
     );
-    const invoiceReceivables = unpaidInvoices.reduce((acc, inv) => {
+    const invoiceReceivables = unpaidPeriodInvoices.reduce((acc, inv) => {
       const val = safeNumber(inv.totals?.payable ?? inv.payable ?? inv.total);
       return acc + val;
     }, 0);
 
+    // 2. Projects within selected period (filteredFinancialProjects)
     let projectReceivables = 0;
     let pendingProjectsCount = 0;
 
-    financialProjects.forEach((proj) => {
+    filteredFinancialProjects.forEach((proj) => {
       const cost = safeNumber(proj.calculatedCost ?? proj.cost ?? proj.amount);
       const paymentInfo = getProjectPaymentStatus(proj);
 
@@ -1431,33 +1555,17 @@ export default function DashboardPage() {
       ? invoiceReceivables 
       : (projectReceivables > 0 ? projectReceivables : 0);
 
-    const outstandingCount = unpaidInvoices.length > 0 
-      ? unpaidInvoices.length 
+    const outstandingCount = unpaidPeriodInvoices.length > 0 
+      ? unpaidPeriodInvoices.length 
       : pendingProjectsCount;
-
-    const thisMonthInvoices = invoices.filter((inv) => {
-      const d = parseSafeDate(inv.invDate || inv.date || inv.createdAt);
-      return d && !isNaN(d.getTime()) && d.getMonth() === curMonth && d.getFullYear() === curYear;
-    });
-
-    const thisMonthProjects = financialProjects.filter((p) => {
-      const d = getProjectDate(p);
-      return d && !isNaN(d.getTime()) && d.getMonth() === curMonth && d.getFullYear() === curYear;
-    });
-
-    const invoicesThisMonthCount = thisMonthInvoices.length > 0
-      ? thisMonthInvoices.length
-      : (thisMonthProjects.length > 0 ? thisMonthProjects.length : financialProjects.length);
-
-    const totalInvoicesCount = invoices.length > 0 ? invoices.length : financialProjects.length;
 
     return {
       outstandingReceivables,
       outstandingCount,
-      invoicesThisMonthCount,
-      totalInvoicesCount
+      periodInvoicesCount: periodInvoices.length,
+      totalInvoicesCount: invoices.length
     };
-  }, [invoices, financialProjects, getProjectPaymentStatus]);
+  }, [invoices, filteredFinancialProjects, getProjectPaymentStatus, selectedMonth, selectedYear]);
 
   const paymentPipelineMetrics = useMemo(() => {
     let pending = 0;
@@ -1465,7 +1573,7 @@ export default function DashboardPage() {
     let partiallyPaid = 0;
     let paid = 0;
 
-    projects.forEach((proj) => {
+    filteredFinancialProjects.forEach((proj) => {
       const paymentInfo = getProjectPaymentStatus(proj);
       if (paymentInfo.status === 'paid') {
         paid += 1;
@@ -1483,9 +1591,9 @@ export default function DashboardPage() {
       sent,
       partiallyPaid,
       paid,
-      total: projects.length
+      total: filteredFinancialProjects.length
     };
-  }, [projects, getProjectPaymentStatus]);
+  }, [filteredFinancialProjects, getProjectPaymentStatus]);
 
   const revenueBreakdown = useMemo(() => {
     let clearedRevenue = 0;
@@ -1766,7 +1874,7 @@ export default function DashboardPage() {
             <LayoutGrid className="h-5 w-5 text-[#D4AF37]" />
           </div>
           <div className="flex flex-col hidden sm:flex">
-            <span className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">Solarithm Insight</span>
+            <span className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">Solarithm Universe</span>
             <span className="text-[11px] text-gray-500 dark:text-gray-400">Executive Project & Financial Management Console</span>
           </div>
         </div>
@@ -1923,21 +2031,23 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  {/* 2. Monthly Revenue */}
+                  {/* 2. Monthly / Selected Period Revenue */}
                   <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">{currentMonthName} Revenue</span>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                        {selectedMonth !== 'all' ? `${selectedMonthShortName} Revenue` : 'Selected Period Revenue'}
+                      </span>
                       <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                         <TrendingUp className="w-4 h-4" />
                       </div>
                     </div>
                     <div className="mt-2">
                       <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                        {formatCurrency(financialMetrics.monthlyRevenue)}
+                        {formatCurrency(financialMetrics.periodRevenue)}
                       </div>
                       <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
                         <span>Run Rate:</span>
-                        <span className="font-medium text-gray-700 dark:text-gray-300">{financialMetrics.monthlyRevenue > 0 ? 'Active' : 'No billings'}</span>
+                        <span className="font-medium text-gray-700 dark:text-gray-300">{financialMetrics.periodRevenue > 0 ? 'Active' : 'No billings'}</span>
                       </div>
                     </div>
                   </div>
@@ -1945,14 +2055,16 @@ export default function DashboardPage() {
                   {/* 3. Yearly Revenue */}
                   <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">{currentYearNum} YTD Revenue</span>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                        {selectedYear !== 'all' ? `${selectedYear} YTD Revenue` : 'All-Time Revenue'}
+                      </span>
                       <div className="p-2 rounded-lg bg-gray-100 dark:bg-[#121212] text-[#D4AF37]">
                         <DollarSign className="w-4 h-4" />
                       </div>
                     </div>
                     <div className="mt-2">
                       <div className="text-2xl font-bold text-gray-900 dark:text-white font-mono">
-                        {formatCurrency(financialMetrics.yearlyRevenue)}
+                        {formatCurrency(selectedYear !== 'all' ? financialMetrics.yearlyRevenue : financialMetrics.totalRevenueAllTime)}
                       </div>
                       <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
                         <span>All-Time Total:</span>
@@ -1995,19 +2107,21 @@ export default function DashboardPage() {
                   {/* 5. Net Profit / Loss */}
                   <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Net Profit (YTD)</span>
-                      <div className={`p-2 rounded-lg ${financialMetrics.netProfitYearly >= 0 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'}`}>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                        {selectedMonth !== 'all' ? `Net Profit (${selectedMonthShortName})` : selectedYear !== 'all' ? `Net Profit (${selectedYear} YTD)` : 'Net Profit (All-Time)'}
+                      </span>
+                      <div className={`p-2 rounded-lg ${financialMetrics.netProfitPeriod >= 0 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'}`}>
                         <Scale className="w-4 h-4" />
                       </div>
                     </div>
                     <div className="mt-2">
-                      <div className={`text-2xl font-bold font-mono ${financialMetrics.netProfitYearly >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                        {formatCurrency(financialMetrics.netProfitYearly)}
+                      <div className={`text-2xl font-bold font-mono ${financialMetrics.netProfitPeriod >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {formatCurrency(financialMetrics.netProfitPeriod)}
                       </div>
                       <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
                         <span>Status:</span>
-                        <span className={`font-semibold ${financialMetrics.netProfitYearly >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                          {financialMetrics.netProfitYearly >= 0 ? 'Profitable' : 'Loss'}
+                        <span className={`font-semibold ${financialMetrics.netProfitPeriod >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                          {financialMetrics.netProfitPeriod >= 0 ? 'Profitable' : 'Loss'}
                         </span>
                       </div>
                     </div>
@@ -2489,7 +2603,12 @@ export default function DashboardPage() {
             )}
 
             {(activeTab === 'Billing' || activeTab.toLowerCase() === 'billing') && (
-              <BillingModule clients={clients || []} projects={financialProjects.length > 0 ? financialProjects : (projects || [])} pricingRules={pricingRules || []} />
+              <BillingModule 
+                clients={clients || []} 
+                projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
+                pricingRules={pricingRules || []} 
+                users={users || []} 
+              />
             )}
 
             {(activeTab === 'Salary Studio' || activeTab.toLowerCase() === 'salary studio' || activeTab.toLowerCase() === 'salary') && (

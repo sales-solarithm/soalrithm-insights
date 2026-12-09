@@ -10,7 +10,7 @@ export default function NotFound() {
         Page Not Found
       </h2>
       <p className="text-sm text-gray-600 dark:text-gray-400 max-w-md mb-6">
-        The requested page or resource could not be found. Please check the URL or return to the Solarithm Insight dashboard.
+        The requested page or resource could not be found. Please check the URL or return to the Solarithm Universe dashboard.
       </p>
       <Link
         href="/"

@@ -1,5 +1,5 @@
 /**
- * Solarithm Insight - Core Project & Financial Utilities
+ * Solarithm Universe - Core Project & Financial Utilities
  * Production-grade utilities for canonical date resolution (PRJ-02),
  * 3-part Indian naming convention resolution, zero-value safety,
  * string type enforcement contracts (DAT-01), and cross-tool schema parity.
@@ -351,7 +351,7 @@ export function formatIndianName(rawName: string | undefined | null): string {
  * Enhanced Employee Lookup by Email:
  * Resolves user from `users` collection matching email, personalEmail, personalEmailAddress, authEmail,
  * or matching email handle prefix.
- * Strips '(Owner)' role tags, maps 'Jay Jalpa' to 'Jay Shah', and cleanly formats unknown handles.
+ * Preserves '(Owner)' tags for authorized executive owners, maps 'Jay Jalpa' to 'Jay Shah', and cleanly formats handles.
  */
 export function getEmployeeNameEnhanced(
   email: string | undefined | null,
@@ -386,17 +386,37 @@ export function getEmployeeNameEnhanced(
     return false;
   });
 
+  const isOwner =
+    user?.role === 'owner' ||
+    user?.assignedRole === 'owner' ||
+    String(user?.designation || '').toLowerCase().includes('owner') ||
+    cleanEmail === 'connect@solarithmdesign.com' ||
+    cleanEmail === 'owner@solarithmdesign.com' ||
+    cleanEmail.startsWith('owner@') ||
+    cleanEmail.includes('solarithm owner') ||
+    cleanEmail.includes('jayshah') ||
+    cleanEmail.includes('jayjalpa') ||
+    cleanEmail.includes('deepdavara');
+
   let resolvedName = user?.name || user?.displayName || user?.fullName || '';
 
   // Fallback for known company leaders if not found in users list
   if (!resolvedName) {
-    if (cleanEmail.includes('deepdavara')) resolvedName = 'Deep Davara';
-    else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa')) resolvedName = 'Jay Shah';
-    else if (cleanEmail.includes('prathamsolanke')) resolvedName = 'Solanke Pratham';
-    else if (cleanEmail.includes('kaushilparmar')) resolvedName = 'Parmar Kaushil';
-    else if (cleanEmail.includes('hastisavani')) resolvedName = 'Savani Hasti';
-    else if (cleanEmail.includes('sheladiyaom')) resolvedName = 'Sheladiya Om';
-    else {
+    if (cleanEmail === 'owner@solarithmdesign.com' || cleanEmail.includes('solarithm owner') || cleanEmail.startsWith('owner@')) {
+      resolvedName = 'Solarithm Owner';
+    } else if (cleanEmail.includes('deepdavara')) {
+      resolvedName = 'Deep Davara';
+    } else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa') || cleanEmail === 'connect@solarithmdesign.com') {
+      resolvedName = 'Jay Shah';
+    } else if (cleanEmail.includes('prathamsolanke')) {
+      resolvedName = 'Solanke Pratham';
+    } else if (cleanEmail.includes('kaushilparmar')) {
+      resolvedName = 'Parmar Kaushil';
+    } else if (cleanEmail.includes('hastisavani')) {
+      resolvedName = 'Savani Hasti';
+    } else if (cleanEmail.includes('sheladiyaom')) {
+      resolvedName = 'Sheladiya Om';
+    } else {
       // Cleanly format email handle (e.g. deepdavara.23 -> Deep Davara)
       const rawHandle = cleanEmail.split('@')[0].replace(/[0-9]+/g, '');
       const tokens = rawHandle.split(/[._-]+/).filter(Boolean);
@@ -404,12 +424,27 @@ export function getEmployeeNameEnhanced(
     }
   }
 
-  // Strip '(Owner)' or '(owner)' tag if present
+  // Strip '(Owner)' or '(owner)' tag if present in raw name before standardizing
   let cleanName = String(resolvedName).replace(/\s*\(\s*owner\s*\)/gi, '').trim();
 
   // Map 'Jay Jalpa' to 'Jay Shah'
   if (cleanName.toLowerCase() === 'jay jalpa' || cleanName.toLowerCase().startsWith('jay jalpa')) {
     cleanName = 'Jay Shah';
+  }
+
+  // Standardize 'Executive Owner' / 'Owner' to 'Solarithm Owner' if owner email
+  if (
+    cleanName.toLowerCase() === 'executive owner' || 
+    cleanName.toLowerCase() === 'owner' ||
+    cleanEmail === 'owner@solarithmdesign.com' ||
+    cleanEmail.includes('solarithm owner')
+  ) {
+    cleanName = 'Solarithm Owner';
+  }
+
+  // Tag owners with (Owner)
+  if (isOwner) {
+    cleanName = `${cleanName} (Owner)`;
   }
 
   return cleanName;
@@ -418,24 +453,28 @@ export function getEmployeeNameEnhanced(
 /**
  * 2-Part Name Formatter:
  * Takes a full Indian name and returns only Surname and Firstname (2 words),
- * stripping the patronymic third word (father's name).
+ * stripping the patronymic third word (father's name), while preserving (Owner) tags.
  * E.g.:
  * - 'Solanke Pratham Chandrakantbhai' -> 'Solanke Pratham'
  * - 'Parmar Kaushil Chimanbhai' -> 'Parmar Kaushil'
  * - 'Davara Deep Arvindbhai' -> 'Davara Deep'
  * - 'Savani Hasti Vijaybhai' -> 'Savani Hasti'
+ * - 'Jay Shah (Owner)' -> 'Jay Shah (Owner)'
  * - 'Jay Shah' -> 'Jay Shah'
  */
 export function formatTwoPartName(fullName: string | undefined | null): string {
   if (!fullName) return '';
+  const isOwner = /\(\s*owner\s*\)/i.test(String(fullName));
   const clean = String(fullName).replace(/\s*\(\s*owner\s*\)/gi, '').trim();
   const parts = clean.split(/\s+/).filter(Boolean);
-  if (parts.length <= 2) return toTitleCase(clean);
-  if (parts.length === 3) {
+  let baseName = '';
+  if (parts.length <= 2) {
+    baseName = toTitleCase(clean);
+  } else {
     // [Surname] [Firstname] [Fathername] -> Return "Surname Firstname"
-    return `${toTitleCase(parts[0])} ${toTitleCase(parts[1])}`;
+    baseName = `${toTitleCase(parts[0])} ${toTitleCase(parts[1])}`;
   }
-  return `${toTitleCase(parts[0])} ${toTitleCase(parts[1])}`;
+  return isOwner ? `${baseName} (Owner)` : baseName;
 }
 
 /**
@@ -449,7 +488,7 @@ export function formatTwoPartName(fullName: string | undefined | null): string {
  */
 export function getFirstName(fullName: string | undefined | null): string {
   if (!fullName || typeof fullName !== 'string') return '';
-  const trimmed = fullName.trim();
+  const trimmed = fullName.replace(/\s*\(\s*owner\s*\)/gi, '').trim();
   if (!trimmed || trimmed === '—' || trimmed === 'N/A' || trimmed.toLowerCase() === 'unassigned') return '';
 
   if (trimmed.includes('@')) {
@@ -504,8 +543,8 @@ export function areIndianNamesMatching(
   nameB: string | undefined | null
 ): boolean {
   if (!nameA || !nameB) return false;
-  const cleanA = String(nameA).trim().toLowerCase();
-  const cleanB = String(nameB).trim().toLowerCase();
+  const cleanA = String(nameA).replace(/\s*\(\s*owner\s*\)/gi, '').trim().toLowerCase();
+  const cleanB = String(nameB).replace(/\s*\(\s*owner\s*\)/gi, '').trim().toLowerCase();
   if (cleanA === cleanB) return true;
 
   // Stripped alphanumeric
@@ -550,18 +589,28 @@ export function areIndianNamesMatching(
 /**
  * Detect generic, system, unassigned, or company broadcast email addresses
  * that must not appear as individual sales representatives.
+ * Executive owner addresses (e.g. connect@solarithmdesign.com) are explicitly NOT generic.
  */
 export function isGenericSalesEmail(emailStr: string | undefined | null): boolean {
   if (!emailStr) return true;
   const e = String(emailStr).toLowerCase().trim();
+  // Executive owner emails are explicitly recognized and eligible
   if (
     e === 'connect@solarithmdesign.com' ||
-    e.startsWith('connect@') ||
+    e === 'owner@solarithmdesign.com' ||
+    e.startsWith('owner@') ||
+    e.includes('solarithm owner')
+  ) {
+    return false;
+  }
+  if (
     e.startsWith('admin@') ||
     e.startsWith('info@') ||
     e.startsWith('support@') ||
     e.startsWith('billing@') ||
     e.startsWith('contact@') ||
+    e.startsWith('noreply@') ||
+    e.startsWith('no-reply@') ||
     (e.startsWith('sales@') && e.endsWith('@solarithmdesign.com'))
   ) {
     return true;
@@ -580,6 +629,9 @@ export function isGenericSalesName(nameStr: string | undefined | null): boolean 
   const n = String(nameStr).toLowerCase().trim();
   if (n === 'unassigned' || n === 'n/a' || n === 'none' || n === '—' || n === '-' || n === 'unknown') {
     return true;
+  }
+  if (n.includes('solarithm owner') || n.includes('owner')) {
+    return false;
   }
   if (
     n.includes('connect') ||
@@ -682,12 +734,13 @@ export function buildClientSalesOptions(
 ): SalesRepSummary[] {
   const repMap = new Map<string, { name: string; emails: Set<string>; userMatched: boolean }>();
 
-  // 1. Scan registered users for Sales department/role
+  // 1. Scan registered users for Sales department/role OR executive owner role
   (users || []).forEach((u) => {
     if (!u) return;
     const dept = String(u.department || u.dept || '').toLowerCase();
     const role = String(u.role || '').toLowerCase();
-    const isSales = dept.includes('sales') || role.includes('sales');
+    const isOwner = role === 'owner' || String(u.designation || '').toLowerCase().includes('owner');
+    const isSales = dept.includes('sales') || role.includes('sales') || isOwner;
 
     const candidateEmails: string[] = [
       u.email,
@@ -713,6 +766,26 @@ export function buildClientSalesOptions(
         nonGenericEmails.forEach((e) => entry.emails.add(e));
         repMap.set(key, entry);
       }
+    }
+  });
+
+  // 1b. Seed default executive owners who originate sales
+  const defaultOwners = [
+    { name: 'Jay Shah (Owner)', emails: ['connect@solarithmdesign.com', 'jayshah.03@solarithmdesign.com', 'jayjalpa2002@gmail.com'] },
+    { name: 'Deep Davara (Owner)', emails: ['deepdavara.23@solarithmdesign.com'] },
+    { name: 'Solarithm Owner (Owner)', emails: ['owner@solarithmdesign.com'] }
+  ];
+  defaultOwners.forEach((defOwner) => {
+    const key = defOwner.name.toLowerCase();
+    if (!repMap.has(key)) {
+      repMap.set(key, {
+        name: defOwner.name,
+        emails: new Set(defOwner.emails),
+        userMatched: true
+      });
+    } else {
+      const entry = repMap.get(key)!;
+      defOwner.emails.forEach(e => entry.emails.add(e));
     }
   });
 
@@ -790,11 +863,11 @@ export function buildClientSalesOptions(
         clientCount: count
       };
     })
-    // Include all sales representatives that have clients OR are official sales dept members
-    .filter((rep) => rep.clientCount > 0 || (users || []).some((u) => {
+    // Include all sales representatives that have clients OR are official sales dept members OR executive owners
+    .filter((rep) => rep.clientCount > 0 || rep.name.includes('(Owner)') || (users || []).some((u) => {
       const dept = String(u.department || u.dept || '').toLowerCase();
       const role = String(u.role || '').toLowerCase();
-      const isSales = dept.includes('sales') || role.includes('sales');
+      const isSales = dept.includes('sales') || role.includes('sales') || role === 'owner';
       const uName = formatTwoPartName(u.name || u.displayName || u.fullName);
       return isSales && (uName.toLowerCase() === rep.name.toLowerCase() || areIndianNamesMatching(uName, rep.name));
     }))

@@ -494,7 +494,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             <LayoutGrid className="h-7 w-7 text-[#D4AF37]" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">
-            Solarithm Insight
+            Solarithm Universe
           </h1>
           <p className="text-xs text-gray-500 dark:text-gray-400">
             Executive Project &amp; Financial Management Console
@@ -663,7 +663,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                   Owner Password Security Portal
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Solarithm Insight &amp; Nexus Console Access
+                  Solarithm Universe &amp; Nexus Console Access
                 </p>
               </div>
             </div>

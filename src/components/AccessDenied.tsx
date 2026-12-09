@@ -80,7 +80,7 @@ export default function AccessDenied({
             Access Denied: Owner Privileges Required
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            Solarithm Insight · Executive Security Guard
+            Solarithm Universe · Executive Security Guard
           </p>
 
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-300 text-xs font-semibold mt-3">

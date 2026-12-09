@@ -67,6 +67,8 @@ import {
   compareInvoicesDateDesc,
   isInvoiceGST
 } from '@/src/lib/invoicePdfEngine';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { db } from '@/src/lib/firebase';
 import { useBillingState, blankInvoice, blankLineItem } from '@/src/lib/useBillingState';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
 import { 
@@ -83,7 +85,13 @@ import {
   calculateSlabCost,
   normalizeScopeKey,
   formatScopeTitleCase,
-  calculateCompoundPackagePrice
+  calculateCompoundPackagePrice,
+  getEmployeeNameEnhanced,
+  formatTwoPartName,
+  isGenericSalesEmail,
+  isGenericSalesName,
+  areIndianNamesMatching,
+  doesClientMatchSalesRep
 } from '@/src/lib/projectUtils';
 import { syncInvoiceProjectsToFirestore } from '@/src/lib/projectSync';
 
@@ -117,10 +125,37 @@ function readAndResizeImage(file: File, maxDim: number, callback: (dataUrl: stri
   reader.readAsDataURL(file);
 }
 
+const CustomBillingTooltip = ({ active, payload }: any) => {
+  if (active && payload && payload.length) {
+    const data = payload[0].payload;
+    return (
+      <div className="bg-[#141414]/95 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl p-3 shadow-2xl text-xs space-y-1.5 min-w-[170px]">
+        <div className="text-gray-400 font-semibold tracking-wider uppercase text-[10px] pb-1 border-b border-[#2A2A2A]">
+          {data.name}
+        </div>
+        <div className="flex items-center justify-between gap-4 pt-0.5">
+          <span className="text-gray-400">Invoiced:</span>
+          <span className="font-mono font-bold text-[#D4AF37] text-sm">
+            {fmtINR(data.billed || 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4 text-[11px]">
+          <span className="text-gray-400">Total Invoices:</span>
+          <span className="font-mono font-semibold text-gray-200">
+            {data.count || 0}
+          </span>
+        </div>
+      </div>
+    );
+  }
+  return null;
+};
+
 interface BillingModuleProps {
   clients?: any[];
   projects?: any[];
   pricingRules?: any[];
+  users?: any[];
   onNavigateToGlobalSettings?: () => void;
 }
 
@@ -128,8 +163,23 @@ export default function BillingModule({
   clients: externalClients = [],
   projects: externalProjects = [],
   pricingRules: externalPricingRules = [],
+  users: externalUsers = [],
   onNavigateToGlobalSettings
 }: BillingModuleProps) {
+  const [internalUsers, setInternalUsers] = useState<any[]>([]);
+  useEffect(() => {
+    if (externalUsers && externalUsers.length > 0) return;
+    try {
+      const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
+        setInternalUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      }, () => {});
+      return () => unsub();
+    } catch {
+      // ignore
+    }
+  }, [externalUsers]);
+  const activeUsers = (externalUsers && externalUsers.length > 0) ? externalUsers : internalUsers;
+
   const { companySettings } = useCompanySettings();
   const {
     isLoaded,
@@ -213,8 +263,8 @@ export default function BillingModule({
     setHistoryCurrentPage(1);
   }, [historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter]);
 
-  // Helper to resolve sales person representation for any invoice
-  const getInvoiceSalesPerson = useCallback((inv: InvoiceData): string => {
+  // Helper to extract raw sales person string from invoice or associated client
+  const getInvoiceRawSalesPerson = useCallback((inv: InvoiceData): string => {
     if (inv.salesPersonEmail && inv.salesPersonEmail.trim()) return inv.salesPersonEmail.trim();
     if ((inv as any).salesPersonName && (inv as any).salesPersonName.trim()) return (inv as any).salesPersonName.trim();
     if (inv.client?.salesPersonEmail && inv.client.salesPersonEmail.trim()) return inv.client.salesPersonEmail.trim();
@@ -227,21 +277,70 @@ export default function BillingModule({
     return '';
   }, [externalClients]);
 
-  // Unique Sales Persons across invoices and clients
+  // Helper to resolve sales person representation to clean, deduplicated 2-part name for any invoice
+  const getInvoiceSalesPerson = useCallback((inv: InvoiceData): string => {
+    const raw = getInvoiceRawSalesPerson(inv);
+    if (!raw || isGenericSalesEmail(raw)) return '';
+    const resolved = formatTwoPartName(getEmployeeNameEnhanced(raw, activeUsers));
+    if (!resolved || resolved === 'Unassigned' || resolved === 'N/A' || isGenericSalesName(resolved)) {
+      return '';
+    }
+    return resolved;
+  }, [getInvoiceRawSalesPerson, activeUsers]);
+
+  // Unique Sales Persons across invoices and clients, deduplicated with clean 2-part names
   const uniqueSalesPersons = useMemo(() => {
-    const set = new Set<string>();
+    const namesList: string[] = [];
+
+    const addName = (rawCandidate: any) => {
+      if (!rawCandidate || typeof rawCandidate !== 'string') return;
+      const trimmed = rawCandidate.trim();
+      if (!trimmed || isGenericSalesEmail(trimmed)) return;
+      const cleanName = formatTwoPartName(getEmployeeNameEnhanced(trimmed, activeUsers));
+      if (!cleanName || cleanName === 'Unassigned' || cleanName === 'N/A' || isGenericSalesName(cleanName)) return;
+
+      const alreadyExists = namesList.some((n) =>
+        n.toLowerCase() === cleanName.toLowerCase() || areIndianNamesMatching(n, cleanName)
+      );
+      if (!alreadyExists) {
+        namesList.push(cleanName);
+      }
+    };
+
+    // 1. Scan invoices
     invoices.forEach((inv) => {
-      const sp = getInvoiceSalesPerson(inv);
-      if (sp) set.add(sp);
+      const sp = getInvoiceRawSalesPerson(inv);
+      if (sp) addName(sp);
     });
+
+    // 2. Scan clients
     externalClients.forEach((c) => {
       const sp = c.salesPersonEmail || c.salesEmail || c.assignedSales || c.salesPersonName;
-      if (sp && typeof sp === 'string' && sp.trim()) {
-        set.add(sp.trim());
+      if (sp) addName(sp);
+    });
+
+    // 3. Ensure executive owners are included as valid sales reps
+    const defaultOwners = ['Jay Shah (Owner)', 'Deep Davara (Owner)', 'Solarithm Owner (Owner)'];
+    defaultOwners.forEach((ownerName) => {
+      if (!namesList.some((n) => areIndianNamesMatching(n, ownerName))) {
+        namesList.push(ownerName);
       }
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [invoices, externalClients, getInvoiceSalesPerson]);
+
+    // 4. Scan active users for sales dept, role, or executive owners
+    activeUsers.forEach((u) => {
+      const dept = String(u.department || u.dept || '').toLowerCase();
+      const role = String(u.role || '').toLowerCase();
+      const isOwner = role === 'owner' || String(u.designation || '').toLowerCase().includes('owner');
+      const isSales = dept.includes('sales') || role.includes('sales') || isOwner;
+      if (isSales) {
+        const uCandidate = u.name || u.displayName || u.fullName || u.email;
+        if (uCandidate) addName(uCandidate);
+      }
+    });
+
+    return namesList.sort((a, b) => a.localeCompare(b));
+  }, [invoices, externalClients, activeUsers, getInvoiceRawSalesPerson]);
 
   // Invoice Partition Stream Counts
   const invoiceTypeCounts = useMemo(() => {
@@ -280,13 +379,49 @@ export default function BillingModule({
           (invoiceTypeFilter === 'gst' && isGst) ||
           (invoiceTypeFilter === 'non_gst' && !isGst);
 
-        const sp = getInvoiceSalesPerson(inv).toLowerCase();
-        const matchSales = salesPersonFilter === 'all' || sp === salesPersonFilter.toLowerCase();
+        let matchSales = salesPersonFilter === 'all';
+        if (!matchSales) {
+          const resolvedSp = getInvoiceSalesPerson(inv);
+          if (
+            resolvedSp &&
+            (resolvedSp.toLowerCase() === salesPersonFilter.toLowerCase() ||
+             areIndianNamesMatching(resolvedSp, salesPersonFilter))
+          ) {
+            matchSales = true;
+          } else {
+            // Check raw sales email against all associated emails for this sales rep
+            const rawSp = getInvoiceRawSalesPerson(inv).toLowerCase().trim();
+            const repEmails = new Set<string>();
+            if (salesPersonFilter.includes('Jay Shah')) {
+              repEmails.add('connect@solarithmdesign.com');
+              repEmails.add('jayshah.03@solarithmdesign.com');
+              repEmails.add('jayjalpa2002@gmail.com');
+            } else if (salesPersonFilter.includes('Deep Davara')) {
+              repEmails.add('deepdavara.23@solarithmdesign.com');
+            } else if (salesPersonFilter.includes('Solarithm Owner') || salesPersonFilter.includes('Owner')) {
+              repEmails.add('owner@solarithmdesign.com');
+            }
+            activeUsers.forEach((u) => {
+              const uName = formatTwoPartName(u.name || u.displayName || u.fullName);
+              if (uName.toLowerCase() === salesPersonFilter.toLowerCase() || areIndianNamesMatching(uName, salesPersonFilter)) {
+                [u.email, u.workEmail, u.personalEmail, u.personalEmailAddress, u.authEmail].filter(Boolean).forEach((e) => {
+                  repEmails.add(String(e).toLowerCase().trim());
+                });
+              }
+            });
+
+            if (rawSp.includes('@') && repEmails.has(rawSp)) {
+              matchSales = true;
+            } else if (inv.client && doesClientMatchSalesRep(inv.client, salesPersonFilter, repEmails, activeUsers)) {
+              matchSales = true;
+            }
+          }
+        }
 
         return matchSearch && matchStatus && matchType && matchSales;
       })
       .sort(compareInvoicesDateDesc);
-  }, [invoices, historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson]);
+  }, [invoices, historySearch, statusFilter, invoiceTypeFilter, salesPersonFilter, getInvoiceSalesPerson, getInvoiceRawSalesPerson, activeUsers]);
 
   // Format helper for YYYY-MM -> Human Readable (e.g. '2026-09' -> 'September 2026')
   const formatMonthDisplay = (ym: string): string => {
@@ -1579,12 +1714,26 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
             </div>
             <div className="w-full h-64 min-h-[256px] min-w-0 pt-2">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={240}>
-                <BarChart data={billingChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#33333322" vertical={false} />
-                  <XAxis dataKey="name" stroke="#888888" tick={{ fontSize: 11 }} />
+                <BarChart data={billingChartData} margin={{ top: 15, right: 15, left: -10, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="billingGoldGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#D4AF37" stopOpacity={1} />
+                      <stop offset="100%" stopColor="#A87A00" stopOpacity={0.85} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="#2A2A2A" strokeDasharray="3 3" vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    stroke="#555555"
+                    tick={{ fontSize: 11, fill: '#888888' }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#2A2A2A' }}
+                  />
                   <YAxis
-                    stroke="#888888"
-                    tick={{ fontSize: 11 }}
+                    stroke="#555555"
+                    tick={{ fontSize: 11, fill: '#888888' }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#2A2A2A' }}
                     tickFormatter={(val: number) => {
                       if (val === 0) return '₹0';
                       if (val >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
@@ -1593,10 +1742,16 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     }}
                   />
                   <RechartsTooltip
-                    formatter={(val: any) => [fmtINR(Number(val) || 0), 'Invoiced']}
-                    contentStyle={{ backgroundColor: '#181818', borderColor: '#333333', borderRadius: '8px', fontSize: '12px' }}
+                    content={<CustomBillingTooltip />}
+                    cursor={{ fill: 'rgba(212, 175, 55, 0.08)' }}
                   />
-                  <Bar dataKey="billed" fill="#D4AF37" radius={[4, 4, 0, 0]} name="Invoiced Amount" />
+                  <Bar
+                    dataKey="billed"
+                    fill="url(#billingGoldGradient)"
+                    radius={[8, 8, 2, 2]}
+                    animationDuration={800}
+                    name="Invoiced Amount"
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -2440,6 +2595,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
                     <th className="py-3 px-4 font-semibold">Invoice No.</th>
                     <th className="py-3 px-4 font-semibold">Client</th>
+                    <th className="py-3 px-4 font-semibold">State</th>
                     <th className="py-3 px-4 font-semibold">Date</th>
                     <th className="py-3 px-4 font-semibold text-right">Payable</th>
                     <th className="py-3 px-4 font-semibold text-center">Status</th>
@@ -2451,7 +2607,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     if (filteredHistoryInvoices.length === 0) {
                       return (
                         <tr>
-                          <td colSpan={6} className="py-8 text-center text-gray-500 dark:text-gray-400">
+                          <td colSpan={7} className="py-8 text-center text-gray-500 dark:text-gray-400">
                             No invoices match the selected filter.
                           </td>
                         </tr>
@@ -2465,6 +2621,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                       const canonical = canonicalInvoiceStatus(inv.status);
                       const isGst = isInvoiceGST(inv);
                       const salesRep = getInvoiceSalesPerson(inv);
+                      const clientState = determineClientGSTRule(inv.client)?.stateName || inv.client?.state || inv.client?.billingState || inv.client?.stateName || '—';
                       return (
                         <tr key={inv.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
                           <td className="py-3 px-4 font-semibold">
@@ -2489,6 +2646,11 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                                 <span className="text-gray-600 dark:text-gray-300 font-medium truncate max-w-[160px]">{salesRep}</span>
                               </div>
                             )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-100 dark:bg-[#2A2A2A] text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
+                              {clientState}
+                            </span>
                           </td>
                           <td className="py-3 px-4 text-gray-500 dark:text-gray-400">{fmtDateDisplay(inv.invDate)}</td>
                           <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">

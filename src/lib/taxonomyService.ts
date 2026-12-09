@@ -1,5 +1,5 @@
 /**
- * Solarithm Insight - Dynamic Taxonomy Resolution Engine
+ * Solarithm Universe - Dynamic Taxonomy Resolution Engine
  * Fulfills Admin Console Firestore Contracts:
  * - Subscribes to dedicated taxonomy documents (/metadata/taxonomies, /config/pricing)
  * - Subscribes to taxonomy collections (/scopes, /pricingCategories, /pricingRules)

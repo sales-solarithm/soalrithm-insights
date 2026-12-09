@@ -283,6 +283,8 @@ export default function ProjectsDirectory({
 
   const designerOptions = useMemo(() => {
     const uniqueNames: string[] = [];
+
+    // 1. Collect designers from projects
     projects.forEach(p => {
       const candidates = [
         p.assignedDesigner,
@@ -309,6 +311,33 @@ export default function ProjectsDirectory({
         }
       });
     });
+
+    // 2. Ensure executive owners are recognized and eligible as designers
+    const defaultOwners = ['Jay Shah (Owner)', 'Deep Davara (Owner)', 'Solarithm Owner (Owner)'];
+    defaultOwners.forEach(ownerName => {
+      const alreadyExists = uniqueNames.some(name => areIndianNamesMatching(name, ownerName));
+      if (!alreadyExists) {
+        uniqueNames.push(ownerName);
+      }
+    });
+
+    // 3. Include registered users with role 'designer' or 'owner' or design departments
+    (users || []).forEach(u => {
+      if (!u) return;
+      const role = String(u.role || '').toLowerCase();
+      const dept = String(u.department || u.dept || '').toLowerCase();
+      if (role === 'designer' || role === 'owner' || dept.includes('design') || dept.includes('engineering')) {
+        const raw = u.email || u.name || u.displayName || u.fullName;
+        if (raw) {
+          const resolved = getEmployeeNameEnhanced(raw, users);
+          const twoPart = formatTwoPartName(resolved);
+          if (twoPart && twoPart.toLowerCase() !== 'unassigned' && !uniqueNames.some(name => areIndianNamesMatching(name, twoPart))) {
+            uniqueNames.push(twoPart);
+          }
+        }
+      }
+    });
+
     return uniqueNames.sort((a, b) => a.localeCompare(b));
   }, [projects, users]);
 

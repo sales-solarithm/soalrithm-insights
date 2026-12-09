@@ -5,7 +5,7 @@ import { ThemeProvider } from '@/src/context/ThemeContext';
 import OwnerAuthGuard from '@/src/components/OwnerAuthGuard';
 
 export const metadata: Metadata = {
-  title: 'Solarithm Insight',
+  title: 'Solarithm Universe',
   description: 'Executive Project & Financial Management Console',
   icons: {
     icon: '/solarithm-app-icon.svg',
@@ -13,13 +13,13 @@ export const metadata: Metadata = {
     apple: '/solarithm-app-icon.svg',
   },
   openGraph: {
-    title: 'Solarithm Insight',
+    title: 'Solarithm Universe',
     description: 'Executive Project & Financial Management Console',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Solarithm Insight',
+    title: 'Solarithm Universe',
     description: 'Executive Project & Financial Management Console',
   },
 };
