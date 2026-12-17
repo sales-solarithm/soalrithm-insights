@@ -2789,27 +2789,27 @@ export default function SalaryStudio({
                       <div className="divide-y divide-[#F3F4F6] text-xs">
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>Professional Tax (PT)</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.pt || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.pt || 0))}</span>
                         </div>
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>Provident Fund (PF)</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.pf || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.pf || 0))}</span>
                         </div>
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>ESIC Contribution</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.esic || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.esic || 0))}</span>
                         </div>
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>TDS (Income Tax)</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.tds || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.tds || 0))}</span>
                         </div>
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>Salary Advance Recovery</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.advance || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.advance || 0))}</span>
                         </div>
                         <div className="flex items-center justify-between" style={{ padding: '6px 12px', minHeight: '28px', lineHeight: 1.4, overflow: 'visible' }}>
                           <span className="text-[#374151] font-medium" style={{ lineHeight: 1.4, overflow: 'visible' }}>Other Deductions / Penalties</span>
-                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(previewSlipData.deductions?.other || 0)}</span>
+                          <span className="font-mono text-[#BE123C]" style={{ lineHeight: 1.4, overflow: 'visible' }}>-{formatCurrency(Number(previewSlipData.deductions?.other || 0))}</span>
                         </div>
                       </div>
                     </div>

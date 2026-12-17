@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="appFavBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stopColor="#1E232A" />
+      <stop offset="100%" stopColor="#111418" />
+    </linearGradient>
+    <linearGradient id="appFavBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stopColor="#FF9E2C" />
+      <stop offset="100%" stopColor="#D95D00" />
+    </linearGradient>
+    <linearGradient id="appFavBoltFront" x1="25%" y1="10%" x2="75%" y2="90%">
+      <stop offset="0%" stopColor="#FFA439" />
+      <stop offset="40%" stopColor="#FF7A00" />
+      <stop offset="100%" stopColor="#E64A00" />
+    </linearGradient>
+    <linearGradient id="appFavBoltSide" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stopColor="#E65A00" />
+      <stop offset="100%" stopColor="#7E2400" />
+    </linearGradient>
+    <linearGradient id="appFavBoltShelf" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stopColor="#FF9E2C" />
+      <stop offset="100%" stopColor="#E65A00" />
+    </linearGradient>
+    <radialGradient id="appFavGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stopColor="#FF7A00" stopOpacity="0.4" />
+      <stop offset="100%" stopColor="#FF7A00" stopOpacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Container Tile -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#appFavBg)" stroke="url(#appFavBorder)" stroke-width="2" />
+  <circle cx="32" cy="32" r="26" fill="url(#appFavGlow)" />
+
+  <!-- 3D Lightning Bolt scaled to 64x64 -->
+  <g transform="translate(3, 2) scale(0.58)">
+    <!-- 3D Extrusion -->
+    <polygon points="56,12 62,17 56,47 50,42" fill="url(#appFavBoltSide)" />
+    <polygon points="50,42 56,47 74,47 68,42" fill="url(#favBoltShelf)" />
+    <polygon points="68,42 74,47 40,93 34,88" fill="url(#appFavBoltSide)" />
+    <polygon points="28,48 46,48 52,53 34,53" fill="#6B1D00" />
+
+    <!-- Front Face -->
+    <polygon points="56,12 28,48 46,48 34,88 68,42 50,42" fill="url(#appFavBoltFront)" />
+
+    <!-- Specular Highlight -->
+    <polyline points="55,13 29,48" stroke="#FFF7E6" stroke-width="2.5" stroke-linecap="round" opacity="0.95" />
+    <line x1="29" y1="48" x2="45" y2="48" stroke="#FFE3A8" stroke-width="2" stroke-linecap="round" />
+  </g>
+</svg>

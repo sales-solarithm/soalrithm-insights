@@ -400,54 +400,32 @@ export function getEmployeeNameEnhanced(
 
   let resolvedName = user?.name || user?.displayName || user?.fullName || '';
 
+  // If found in Firestore records, return authentic name directly without mutation
+  if (resolvedName && resolvedName.trim()) {
+    return resolvedName.trim();
+  }
+
   // Fallback for known company leaders if not found in users list
-  if (!resolvedName) {
-    if (cleanEmail === 'owner@solarithmdesign.com' || cleanEmail.includes('solarithm owner') || cleanEmail.startsWith('owner@')) {
-      resolvedName = 'Solarithm Owner';
-    } else if (cleanEmail.includes('deepdavara')) {
-      resolvedName = 'Deep Davara';
-    } else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa') || cleanEmail === 'connect@solarithmdesign.com') {
-      resolvedName = 'Jay Shah';
-    } else if (cleanEmail.includes('prathamsolanke')) {
-      resolvedName = 'Solanke Pratham';
-    } else if (cleanEmail.includes('kaushilparmar')) {
-      resolvedName = 'Parmar Kaushil';
-    } else if (cleanEmail.includes('hastisavani')) {
-      resolvedName = 'Savani Hasti';
-    } else if (cleanEmail.includes('sheladiyaom')) {
-      resolvedName = 'Sheladiya Om';
-    } else {
-      // Cleanly format email handle (e.g. deepdavara.23 -> Deep Davara)
-      const rawHandle = cleanEmail.split('@')[0].replace(/[0-9]+/g, '');
-      const tokens = rawHandle.split(/[._-]+/).filter(Boolean);
-      resolvedName = tokens.map(t => toTitleCase(t)).join(' ') || cleanEmail;
-    }
+  if (cleanEmail === 'owner@solarithmdesign.com' || cleanEmail.includes('solarithm owner') || cleanEmail.startsWith('owner@')) {
+    return 'Solarithm Owner';
+  } else if (cleanEmail.includes('deepdavara')) {
+    return 'Deep Davara';
+  } else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa') || cleanEmail === 'connect@solarithmdesign.com') {
+    return 'Jay Shah';
+  } else if (cleanEmail.includes('prathamsolanke')) {
+    return 'Solanke Pratham';
+  } else if (cleanEmail.includes('kaushilparmar')) {
+    return 'Parmar Kaushil';
+  } else if (cleanEmail.includes('hastisavani')) {
+    return 'Savani Hasti';
+  } else if (cleanEmail.includes('sheladiyaom')) {
+    return 'Sheladiya Om';
   }
 
-  // Strip '(Owner)' or '(owner)' tag if present in raw name before standardizing
-  let cleanName = String(resolvedName).replace(/\s*\(\s*owner\s*\)/gi, '').trim();
-
-  // Map 'Jay Jalpa' to 'Jay Shah'
-  if (cleanName.toLowerCase() === 'jay jalpa' || cleanName.toLowerCase().startsWith('jay jalpa')) {
-    cleanName = 'Jay Shah';
-  }
-
-  // Standardize 'Executive Owner' / 'Owner' to 'Solarithm Owner' if owner email
-  if (
-    cleanName.toLowerCase() === 'executive owner' || 
-    cleanName.toLowerCase() === 'owner' ||
-    cleanEmail === 'owner@solarithmdesign.com' ||
-    cleanEmail.includes('solarithm owner')
-  ) {
-    cleanName = 'Solarithm Owner';
-  }
-
-  // Tag owners with (Owner)
-  if (isOwner) {
-    cleanName = `${cleanName} (Owner)`;
-  }
-
-  return cleanName;
+  // Cleanly format email handle (e.g. deepdavara.23 -> Deep Davara)
+  const rawHandle = cleanEmail.split('@')[0].replace(/[0-9]+/g, '');
+  const tokens = rawHandle.split(/[._-]+/).filter(Boolean);
+  return tokens.map(t => toTitleCase(t)).join(' ') || cleanEmail;
 }
 
 /**
@@ -771,9 +749,9 @@ export function buildClientSalesOptions(
 
   // 1b. Seed default executive owners who originate sales
   const defaultOwners = [
-    { name: 'Jay Shah (Owner)', emails: ['connect@solarithmdesign.com', 'jayshah.03@solarithmdesign.com', 'jayjalpa2002@gmail.com'] },
-    { name: 'Deep Davara (Owner)', emails: ['deepdavara.23@solarithmdesign.com'] },
-    { name: 'Solarithm Owner (Owner)', emails: ['owner@solarithmdesign.com'] }
+    { name: 'Jay Shah', emails: ['connect@solarithmdesign.com', 'jayshah.03@solarithmdesign.com', 'jayjalpa2002@gmail.com'] },
+    { name: 'Deep Davara', emails: ['deepdavara.23@solarithmdesign.com'] },
+    { name: 'Solarithm Owner', emails: ['owner@solarithmdesign.com'] }
   ];
   defaultOwners.forEach((defOwner) => {
     const key = defOwner.name.toLowerCase();
@@ -1534,14 +1512,18 @@ export function resolveProjectPaymentStatus(
       return { status: 'paid', label: 'Paid', invoiceNo: paidInv.invNo };
     }
 
-    // 3. Any matching invoice is SENT
-    const sentInv = matchingInvoices.find((inv) => {
+    // 3. Directive 3: Any matching invoice with status SENT or PENDING (or unbilled draft)
+    const sentOrPendingInv = matchingInvoices.find((inv) => {
       const s = String(inv.status || '').toLowerCase().trim();
-      return s === 'sent' || s === 'invoiced';
+      return s === 'sent' || s === 'invoiced' || s === 'pending' || s === 'unpaid' || !s;
     });
-    if (sentInv) {
-      return { status: 'sent', label: 'Invoice Sent', invoiceNo: sentInv.invNo };
+    if (sentOrPendingInv) {
+      return { status: 'sent', label: 'Invoice Sent', invoiceNo: sentOrPendingInv.invNo };
     }
+
+    // Fallback: any linked invoice
+    const anyInv = matchingInvoices[0];
+    return { status: 'sent', label: 'Invoice Sent', invoiceNo: anyInv.invNo };
   }
 
   // Fallback to explicit status on project document

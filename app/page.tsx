@@ -43,10 +43,18 @@ import {
   Banknote,
   LogOut,
   ShieldCheck,
+  CheckSquare,
   Sun,
   Moon,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  Crown,
+  Edit,
+  Coins,
+  Layers,
+  AppWindow,
+  Compass,
+  Menu
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -99,16 +107,46 @@ import {
 import BillingModule from '@/src/components/Billing';
 import CompanySettingsView from '@/src/components/CompanySettingsView';
 import SalaryStudio from '@/src/components/SalaryStudio';
-import EmployeeDirectory from '@/src/components/EmployeeDirectory';
-import PricingRulesView from '@/src/components/PricingRulesView';
-import ProposalsView from '@/src/components/ProposalsView';
+import WorkforceHub from '@/src/components/WorkforceHub/WorkforceHub';
+import CommercialHub from '@/src/components/CommercialHub/CommercialHub';
 import EditProjectModal from '@/src/components/EditProjectModal';
+import EditClientModal from '@/src/components/EditClientModal';
 import ProjectsDirectory from '@/src/components/ProjectsDirectory';
+import ApprovalsTab from '@/src/components/ApprovalsTab';
+import AppRegistryTab from '@/src/components/AppRegistryTab';
+import ClientsTab from '@/src/components/ClientsTab';
+import AppLauncherTab from '@/src/components/AppLauncherTab';
+import BrandingIcon from '@/src/components/BrandingIcon';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
+import { useDataCache } from '@/src/components/DataCacheContext';
 
 export default function DashboardPage() {
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState('Dashboard');
+  const { 
+    setCachedDepartments, 
+    setCachedEmployees, 
+    setCachedClients, 
+    setCachedScopes,
+    setCachedApps 
+  } = useDataCache();
+  const [activeTab, setActiveTab] = useState('Overview');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
+
+  const handleNavigateToPricing = useCallback(() => {
+    setCommercialHubInitialSubTab('client-pricing');
+    setActiveTab('Commercial Hub');
+  }, []);
+
+  const handleNavigateToProposals = useCallback(() => {
+    setCommercialHubInitialSubTab('proposals');
+    setActiveTab('Commercial Hub');
+  }, []);
+
+  const handleNavigateToScopes = useCallback(() => {
+    setCommercialHubInitialSubTab('scopes');
+    setActiveTab('Commercial Hub');
+  }, []);
   const [projects, setProjects] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [pricingRules, setPricingRules] = useState<any[]>([]);
@@ -120,6 +158,8 @@ export default function DashboardPage() {
   const [salaryHistory, setSalaryHistory] = useState<any[]>([]);
   const [operationalExpenses, setOperationalExpenses] = useState<any[]>([]);
   const [operationalIncomes, setOperationalIncomes] = useState<any[]>([]);
+  const [changeRequests, setChangeRequests] = useState<any[]>([]);
+  const [passwordApprovals, setPasswordApprovals] = useState<any[]>([]);
   
   // Executive profile & session controls
   const { 
@@ -149,66 +189,173 @@ export default function DashboardPage() {
   const [clientSearchTerm, setClientSearchTerm] = useState('');
   const [clientSalesFilter, setClientSalesFilter] = useState<string>('all');
 
+  type ClientSortKey = 
+    | 'companyName' 
+    | 'contactPerson' 
+    | 'phone' 
+    | 'email' 
+    | 'city' 
+    | 'gstin' 
+    | 'salesRep' 
+    | 'pricingCategory' 
+    | 'registrationDate' 
+    | 'status';
+
+  const [clientSortKey, setClientSortKey] = useState<ClientSortKey>('registrationDate');
+  const [clientSortDirection, setClientSortDirection] = useState<'asc' | 'desc'>('desc');
+
+  const handleClientSort = (key: ClientSortKey) => {
+    if (clientSortKey === key) {
+      setClientSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setClientSortKey(key);
+      setClientSortDirection(key === 'registrationDate' ? 'desc' : 'asc');
+    }
+  };
+
+  const formatClientRegistrationDate = (client: any): string => {
+    const ts = getClientSafeTimestamp(client) || (client?.approvedAt ? new Date(client.approvedAt).getTime() : 0);
+    if (!ts) return '—';
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '—';
+    const day = String(d.getDate()).padStart(2, '0');
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const month = monthNames[d.getMonth()];
+    const year = d.getFullYear();
+    return `${day}-${month}-${year}`;
+  };
+
   // Unique sales representatives for Clients Directory (clean 2-part names, deduplicated, excluding generic emails)
   const clientSalesOptions = useMemo(() => {
     return buildClientSalesOptions(clients, users);
   }, [clients, users]);
 
-  // Filtered & Newest-First Sorted Clients
+  // Filtered & Interactively Sorted Clients (Default: Registration Date Newest-First)
   const displayedClients = useMemo(() => {
     const q = clientSearchTerm.trim().toLowerCase();
-    return clients
-      .filter((client) => {
-        // Sales filter
-        if (clientSalesFilter !== 'all') {
-          const selectedRep = clientSalesOptions.find(
-            (r) => r.name.toLowerCase() === clientSalesFilter.toLowerCase()
-          );
-          if (selectedRep) {
-            if (!doesClientMatchSalesRep(client, selectedRep.name, selectedRep.emails, users)) {
-              return false;
-            }
-          } else {
-            // Direct fallback by name or email
-            if (!doesClientMatchSalesRep(client, clientSalesFilter, [clientSalesFilter], users)) {
-              return false;
-            }
+    const filtered = clients.filter((client) => {
+      // Sales filter
+      if (clientSalesFilter !== 'all') {
+        const selectedRep = clientSalesOptions.find(
+          (r) => r.name.toLowerCase() === clientSalesFilter.toLowerCase()
+        );
+        if (selectedRep) {
+          if (!doesClientMatchSalesRep(client, selectedRep.name, selectedRep.emails, users)) {
+            return false;
+          }
+        } else {
+          // Direct fallback by name or email
+          if (!doesClientMatchSalesRep(client, clientSalesFilter, [clientSalesFilter], users)) {
+            return false;
           }
         }
+      }
 
-        // Search term across companyName, contactPerson, city, gstin, phone, email, and sales rep
-        if (!q) return true;
-        const companyName = String(client.companyName || '').toLowerCase();
-        const contactPerson = String(client.contactPerson || '').toLowerCase();
-        const city = String(client.city || '').toLowerCase();
-        const gstin = String(client.gstin || '').toLowerCase();
-        const phone = String(client.phone || client.mobile || '').toLowerCase();
-        const email = String(client.email || '').toLowerCase();
-        const rawSales = String(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName || '').toLowerCase();
-        const resolvedSales = resolveClientSalesName(rawSales, users).toLowerCase();
+      // Search term across companyName, contactPerson, city, gstin, phone, email, and sales rep
+      if (!q) return true;
+      const companyName = String(client.companyName || '').toLowerCase();
+      const contactPerson = String(client.contactPerson || '').toLowerCase();
+      const city = String(client.city || '').toLowerCase();
+      const gstin = String(client.gstin || '').toLowerCase();
+      const phone = String(client.phone || client.mobile || '').toLowerCase();
+      const email = String(client.email || '').toLowerCase();
+      const rawSales = String(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName || '').toLowerCase();
+      const resolvedSales = resolveClientSalesName(rawSales, users).toLowerCase();
 
-        return (
-          companyName.includes(q) ||
-          contactPerson.includes(q) ||
-          city.includes(q) ||
-          gstin.includes(q) ||
-          phone.includes(q) ||
-          email.includes(q) ||
-          rawSales.includes(q) ||
-          resolvedSales.includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const timeA = getClientSafeTimestamp(a);
-        const timeB = getClientSafeTimestamp(b);
+      return (
+        companyName.includes(q) ||
+        contactPerson.includes(q) ||
+        city.includes(q) ||
+        gstin.includes(q) ||
+        phone.includes(q) ||
+        email.includes(q) ||
+        rawSales.includes(q) ||
+        resolvedSales.includes(q)
+      );
+    });
+
+    return filtered.sort((a, b) => {
+      let comparison = 0;
+      switch (clientSortKey) {
+        case 'registrationDate': {
+          const timeA = getClientSafeTimestamp(a) || (a.approvedAt ? new Date(a.approvedAt).getTime() : 0);
+          const timeB = getClientSafeTimestamp(b) || (b.approvedAt ? new Date(b.approvedAt).getTime() : 0);
+          comparison = timeA - timeB;
+          break;
+        }
+        case 'companyName': {
+          const nameA = String(a.companyName || '').toLowerCase();
+          const nameB = String(b.companyName || '').toLowerCase();
+          comparison = nameA.localeCompare(nameB);
+          break;
+        }
+        case 'contactPerson': {
+          const personA = String(a.contactPerson || '').toLowerCase();
+          const personB = String(b.contactPerson || '').toLowerCase();
+          comparison = personA.localeCompare(personB);
+          break;
+        }
+        case 'phone': {
+          const phoneA = String(a.phone || a.mobile || '').toLowerCase();
+          const phoneB = String(b.phone || b.mobile || '').toLowerCase();
+          comparison = phoneA.localeCompare(phoneB);
+          break;
+        }
+        case 'email': {
+          const emailA = String(a.email || '').toLowerCase();
+          const emailB = String(b.email || '').toLowerCase();
+          comparison = emailA.localeCompare(emailB);
+          break;
+        }
+        case 'city': {
+          const cityA = String(a.city || '').toLowerCase();
+          const cityB = String(b.city || '').toLowerCase();
+          comparison = cityA.localeCompare(cityB);
+          break;
+        }
+        case 'gstin': {
+          const gstinA = String(a.gstin || '').toLowerCase();
+          const gstinB = String(b.gstin || '').toLowerCase();
+          comparison = gstinA.localeCompare(gstinB);
+          break;
+        }
+        case 'salesRep': {
+          const salesA = resolveClientSalesName(a.salesPersonEmail || a.salesEmail || a.assignedSales || a.salesPersonName, users).toLowerCase();
+          const salesB = resolveClientSalesName(b.salesPersonEmail || b.salesEmail || b.assignedSales || b.salesPersonName, users).toLowerCase();
+          comparison = salesA.localeCompare(salesB);
+          break;
+        }
+        case 'pricingCategory': {
+          const catA = String(a.pricingCategory || 'T1').toLowerCase();
+          const catB = String(b.pricingCategory || 'T1').toLowerCase();
+          comparison = catA.localeCompare(catB);
+          break;
+        }
+        case 'status': {
+          const stA = String(a.status || 'Approved').toLowerCase();
+          const stB = String(b.status || 'Approved').toLowerCase();
+          comparison = stA.localeCompare(stB);
+          break;
+        }
+        default:
+          comparison = 0;
+      }
+
+      if (comparison === 0) {
+        const timeA = getClientSafeTimestamp(a) || (a.approvedAt ? new Date(a.approvedAt).getTime() : 0);
+        const timeB = getClientSafeTimestamp(b) || (b.approvedAt ? new Date(b.approvedAt).getTime() : 0);
         if (timeB !== timeA) return timeB - timeA;
         return String(b.id || '').localeCompare(String(a.id || ''));
-      });
-  }, [clients, users, clientSearchTerm, clientSalesFilter, clientSalesOptions]);
+      }
+
+      return clientSortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [clients, users, clientSearchTerm, clientSalesFilter, clientSalesOptions, clientSortKey, clientSortDirection]);
 
   // Modal states
   const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<any>(null);
+  const [editingClient, setEditingClient] = useState<any | null>(null);
   const [projectPendingDeletion, setProjectPendingDeletion] = useState<any>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
   const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null);
@@ -225,7 +372,7 @@ export default function DashboardPage() {
     setSalaryHistory([]);
     setEditingProject(null);
     setIsEditProjectModalOpen(false);
-    setActiveTab('Dashboard');
+    setActiveTab('Overview');
     await handleSignOut();
   }, [handleSignOut]);
 
@@ -256,6 +403,11 @@ export default function DashboardPage() {
     let unsubscribeSalarySlips: (() => void) | undefined;
     let unsubscribeExpenses: (() => void) | undefined;
     let unsubscribeIncomes: (() => void) | undefined;
+    let unsubscribeChangeRequests: (() => void) | undefined;
+    let unsubscribePasswordApprovals: (() => void) | undefined;
+    let unsubscribeDepartments: (() => void) | undefined;
+    let unsubscribeScopes: (() => void) | undefined;
+    let unsubscribeApps: (() => void) | undefined;
 
     try {
       unsubscribeInvoices = onSnapshot(collection(db, 'invoices'), (snapshot) => {
@@ -289,6 +441,7 @@ export default function DashboardPage() {
           };
         });
         setClients(clientsData);
+        setCachedClients(clientsData as any);
       }, (err) => {
         console.warn("Firestore clients listener error:", err);
       });
@@ -346,7 +499,9 @@ export default function DashboardPage() {
           map.set(targetKey, merged);
           registerEmployeeId(merged, targetKey);
         });
-        setUsers(Array.from(map.values()));
+        const finalUsers = Array.from(map.values());
+        setUsers(finalUsers);
+        setCachedEmployees(finalUsers as any);
       };
 
       unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snapshot) => {
@@ -426,6 +581,36 @@ export default function DashboardPage() {
         setOperationalIncomes(list);
       }, (err) => console.warn("Firestore incomes listener notice:", err));
 
+      // Approvals: Project Field Change Requests
+      unsubscribeChangeRequests = onSnapshot(collection(db, COLLECTIONS.CHANGE_REQUESTS), (snapshot) => {
+        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        setChangeRequests(list);
+      }, (err) => console.warn("Firestore changeRequests listener notice:", err));
+
+      // Approvals: App Launcher Password Reset Requests
+      unsubscribePasswordApprovals = onSnapshot(collection(db, COLLECTIONS.APPROVALS), (snapshot) => {
+        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        setPasswordApprovals(list);
+      }, (err) => console.warn("Firestore approvals listener notice:", err));
+
+      // In-Memory DataCache: Live Departments Sync
+      unsubscribeDepartments = onSnapshot(collection(db, COLLECTIONS.DEPARTMENTS), (snapshot) => {
+        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+        setCachedDepartments(list);
+      }, (err) => console.warn("Firestore departments listener notice:", err));
+
+      // In-Memory DataCache: Live Scopes Sync
+      unsubscribeScopes = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snapshot) => {
+        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+        setCachedScopes(list);
+      }, (err) => console.warn("Firestore scopes listener notice:", err));
+
+      // In-Memory DataCache: Live Registered Apps Sync
+      unsubscribeApps = onSnapshot(collection(db, COLLECTIONS.APPS), (snapshot) => {
+        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+        setCachedApps(list);
+      }, (err) => console.warn("Firestore apps listener notice:", err));
+
     } catch (err) {
       console.error("Firebase connection error:", err);
     }
@@ -443,6 +628,11 @@ export default function DashboardPage() {
       if (unsubscribeSalarySlips) unsubscribeSalarySlips();
       if (unsubscribeExpenses) unsubscribeExpenses();
       if (unsubscribeIncomes) unsubscribeIncomes();
+      if (unsubscribeChangeRequests) unsubscribeChangeRequests();
+      if (unsubscribePasswordApprovals) unsubscribePasswordApprovals();
+      if (unsubscribeDepartments) unsubscribeDepartments();
+      if (unsubscribeScopes) unsubscribeScopes();
+      if (unsubscribeApps) unsubscribeApps();
     };
   }, [authStatus]);
 
@@ -991,14 +1181,43 @@ export default function DashboardPage() {
     }
   };
 
+  // Real-time aggregate count for executive approvals queue
+  const pendingApprovalsCount = useMemo(() => {
+    const pClients = (clients || []).filter((c) => {
+      const s = (c.status || '').toLowerCase().trim();
+      return s === 'pending_approval' || s === 'pending';
+    }).length;
+
+    const pDesigns = (projects || []).filter((p) => {
+      const s = (p.status || '').toLowerCase().trim();
+      return s === 'in_verification' || s === 'verification_pending';
+    }).length;
+
+    const pCRs = (changeRequests || []).filter((r) => {
+      const s = (r.status || 'pending').toLowerCase().trim();
+      return s === 'pending';
+    }).length;
+
+    const pPasswords = (passwordApprovals || []).filter((a) => {
+      const s = (a.status || 'pending').toLowerCase().trim();
+      const type = a.type || 'PASSWORD_RESET_REQUEST';
+      return s === 'pending' && (type === 'PASSWORD_RESET_REQUEST' || type === 'PASSWORD_RESET');
+    }).length;
+
+    return pClients + pDesigns + pCRs + pPasswords;
+  }, [clients, projects, changeRequests, passwordApprovals]);
+
   const stats = [
-    { name: 'Billing', collection: 'invoices', icon: Receipt, count: invoices?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Salary Studio', collection: 'salary_slips', icon: Banknote, count: salaryHistory?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Clients', collection: COLLECTIONS.CLIENTS, icon: Briefcase, count: clients?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Projects', collection: COLLECTIONS.PROJECTS, icon: FolderKanban, count: projects?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Pricing Rules', collection: COLLECTIONS.PRICING_RULES, icon: Tags, count: pricingRules?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Proposals', collection: COLLECTIONS.PROPOSALS, icon: FileText, count: proposals?.length || 0, color: 'text-[#D4AF37]' },
-    { name: 'Employees', collection: COLLECTIONS.EMPLOYEES, icon: Users, count: users?.length || 0, color: 'text-[#D4AF37]' },
+    { name: 'Overview', icon: LayoutGrid },
+    { name: 'Billing', icon: Receipt },
+    { name: 'Salary Studio', icon: Banknote },
+    { name: 'Projects', icon: FolderKanban },
+    { name: 'App Launcher', icon: Compass },
+    { name: 'Commercial Hub', icon: Layers },
+    { name: 'Workforce Hub', icon: Users },
+    { name: 'Clients', icon: Briefcase },
+    { name: 'App Registry', icon: AppWindow },
+    { name: 'Approvals', icon: CheckSquare },
   ];
 
   const getEmployeeName = useCallback((email: string | undefined | null) => {
@@ -1487,12 +1706,87 @@ export default function DashboardPage() {
   const currentYearNum = new Date().getFullYear();
   const currentQuarterNum = Math.floor(new Date().getMonth() / 3) + 1;
 
+  const strictlyActiveMonth = useMemo(() => {
+    return selectedMonth !== 'all' ? Number(selectedMonth) : new Date().getMonth();
+  }, [selectedMonth]);
+
+  const strictlyActiveYear = useMemo(() => {
+    return selectedYear !== 'all' ? Number(selectedYear) : new Date().getFullYear();
+  }, [selectedYear]);
+
+  const strictlyActiveMonthName = useMemo(() => {
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return monthNames[strictlyActiveMonth] || 'Active Month';
+  }, [strictlyActiveMonth]);
+
+  // Strictly compute expenses for the active month (project commissions + operational expenses + base payroll)
+  const strictlyActiveMonthExpenses = useMemo(() => {
+    let monthCommissions = 0;
+    (financialProjects || []).forEach((proj: any) => {
+      const d = parseSafeDate(getProjectDate(proj));
+      if (!d) return;
+      if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
+        monthCommissions += safeNumber(proj.totalExpense ?? proj.expense ?? proj.commission ?? 0);
+      }
+    });
+
+    let monthOpExpenses = 0;
+    (operationalExpenses || []).forEach((exp: any) => {
+      const d = parseSafeDate(exp.date || exp.createdAt || exp.timestamp);
+      if (!d) return;
+      if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
+        monthOpExpenses += safeNumber(exp.amount ?? exp.cost ?? exp.total ?? 0);
+      }
+    });
+
+    let monthPayroll = 0;
+    (salaryHistory || []).forEach((rec: any) => {
+      const netPay = safeNumber(rec.netPayable ?? rec.netPay ?? rec.totalPay ?? rec.amount ?? 0);
+      const commDeduction = safeNumber(rec.commissionDeduction ?? rec.commissionComponent ?? 0);
+      const nonCommPayroll = Math.max(0, netPay - commDeduction);
+      if (nonCommPayroll <= 0) return;
+
+      const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
+      let rYear = d ? d.getFullYear() : strictlyActiveYear;
+      let rMonth = d ? d.getMonth() : strictlyActiveMonth;
+
+      if (rec.year && !isNaN(Number(rec.year))) {
+        rYear = Number(rec.year);
+      } else if (rec.fy || rec.financialYear) {
+        const fyStr = String(rec.fy || rec.financialYear);
+        const m = fyStr.match(/(\d{4})/);
+        if (m) rYear = parseInt(m[1], 10);
+      }
+
+      if (rec.month !== undefined && rec.month !== null) {
+        if (typeof rec.month === 'number') {
+          rMonth = rec.month;
+        } else if (typeof rec.month === 'string') {
+          const pm = parseInt(rec.month, 10);
+          if (!isNaN(pm)) {
+            rMonth = pm;
+          } else {
+            const mNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+            const idx = mNames.indexOf(rec.month.toLowerCase().trim());
+            if (idx !== -1) rMonth = idx;
+          }
+        }
+      }
+
+      if (rYear === strictlyActiveYear && rMonth === strictlyActiveMonth) {
+        monthPayroll += nonCommPayroll;
+      }
+    });
+
+    return monthCommissions + monthOpExpenses + monthPayroll;
+  }, [financialProjects, operationalExpenses, salaryHistory, strictlyActiveYear, strictlyActiveMonth]);
+
   const currentExpenseValue = useMemo(() => {
     switch (expensePeriod) {
       case 'monthly':
         return { 
-          value: financialMetrics.periodExpenses, 
-          label: `${selectedMonthShortName} Expenses` 
+          value: strictlyActiveMonthExpenses, 
+          label: `${strictlyActiveMonthName} Expenses` 
         };
       case 'quarterly':
         return { 
@@ -1511,7 +1805,7 @@ export default function DashboardPage() {
           label: 'All-Time Expenses' 
         };
     }
-  }, [expensePeriod, financialMetrics, selectedMonthShortName, currentQuarterNum, selectedYear, currentYearNum]);
+  }, [expensePeriod, strictlyActiveMonthExpenses, strictlyActiveMonthName, financialMetrics, currentQuarterNum, selectedYear, currentYearNum]);
 
   const invoiceMetrics = useMemo(() => {
     // 1. Invoices within selected period
@@ -1654,6 +1948,7 @@ export default function DashboardPage() {
       monthMap[i] = { revenue: 0, expenses: 0 };
     }
 
+    // 1. Projects Revenue & Commissions
     financialProjects.forEach((p) => {
       const d = getProjectDate(p);
       const projYear = d ? d.getFullYear() : currentYear;
@@ -1668,102 +1963,167 @@ export default function DashboardPage() {
       }
     });
 
+    // 2. Solarithm Flow Operational Expenses (Deduplicating project commission settlements)
+    operationalExpenses.forEach((exp: any) => {
+      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
+      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
+      const isCommissionOrPayout = 
+        cat.includes('commission') ||
+        cat.includes('incentive') ||
+        cat.includes('invoice payout') ||
+        cat.includes('project payout') ||
+        desc.includes('commission') ||
+        desc.includes('incentive') ||
+        desc.includes('invoice payout') ||
+        desc.includes('designer commission') ||
+        desc.includes('sales commission');
+
+      if (isCommissionOrPayout) return;
+
+      const amount = Number(exp.amount) || Number(exp.total) || Number(exp.value) || 0;
+      if (amount <= 0) return;
+
+      const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
+      const expYear = d ? d.getFullYear() : currentYear;
+      const expMonth = d ? d.getMonth() : 0;
+
+      if (selectedYear === 'all' || expYear === targetYear) {
+        monthMap[expMonth].expenses += amount;
+      }
+    });
+
+    // 3. Solarithm Flow Direct Operational Incomes (Excluding linked invoices)
+    operationalIncomes.forEach((inc: any) => {
+      if (inc.linkedInvoiceId || inc.invoiceId) return;
+      const amount = Number(inc.amount) || Number(inc.total) || Number(inc.value) || 0;
+      if (amount <= 0) return;
+
+      const d = parseSafeDate(inc.date || inc.incomeDate || inc.createdAt || inc.timestamp);
+      const incYear = d ? d.getFullYear() : currentYear;
+      const incMonth = d ? d.getMonth() : 0;
+
+      if (selectedYear === 'all' || incYear === targetYear) {
+        monthMap[incMonth].revenue += amount;
+      }
+    });
+
     return monthNames.map((name, index) => ({
       name,
       revenue: monthMap[index].revenue,
       expenses: monthMap[index].expenses
     }));
-  }, [financialProjects, selectedYear]);
+  }, [financialProjects, operationalExpenses, operationalIncomes, selectedYear]);
 
-  const starClient = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
+  // Performance Rankings Engine: Last Month (Preceding Cycle N-1) vs All-Time
+  const performanceRankings = useMemo(() => {
+    const now = new Date();
+    const prevCycleDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastCycleYear = prevCycleDate.getFullYear();
+    const lastCycleMonthIndex = prevCycleDate.getMonth();
+    const monthShortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const lastCycleMonthName = monthShortNames[lastCycleMonthIndex];
 
-    const clientRevenueMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
+    // Client aggregations
+    const lastMonthClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
+    const allTimeClientMap: Record<string, { name: string; revenue: number; projectCount: number }> = {};
 
     financialProjects.forEach((p) => {
       const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : currentYear;
+      const projYear = d ? d.getFullYear() : now.getFullYear();
+      const projMonth = d ? d.getMonth() : 0;
+      const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
+      const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
 
-      if (selectedYear === 'all' || projYear === targetYear) {
-        const cost = safeNumber(p.calculatedCost ?? p.cost ?? p.amount);
-        const clientName = p.clientName || p.matchedClient?.companyName || 'Unknown Client';
-        if (!clientRevenueMap[clientName]) {
-          clientRevenueMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
+      // All-Time
+      if (!allTimeClientMap[clientName]) {
+        allTimeClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
+      }
+      allTimeClientMap[clientName].revenue += cost;
+      allTimeClientMap[clientName].projectCount += 1;
+
+      // Last Month (Preceding Cycle N-1)
+      if (projYear === lastCycleYear && projMonth === lastCycleMonthIndex) {
+        if (!lastMonthClientMap[clientName]) {
+          lastMonthClientMap[clientName] = { name: clientName, revenue: 0, projectCount: 0 };
         }
-        clientRevenueMap[clientName].revenue += cost;
-        clientRevenueMap[clientName].projectCount += 1;
+        lastMonthClientMap[clientName].revenue += cost;
+        lastMonthClientMap[clientName].projectCount += 1;
       }
     });
 
-    let top = { name: 'None', revenue: 0, projectCount: 0 };
-    Object.values(clientRevenueMap).forEach((item) => {
-      if (item.revenue > top.revenue || (top.name === 'None' && item.projectCount > 0)) {
-        top = item;
+    let lastMonthTopClient = { name: 'None', revenue: 0, projectCount: 0 };
+    Object.values(lastMonthClientMap).forEach((item) => {
+      if (item.revenue > lastMonthTopClient.revenue || (lastMonthTopClient.name === 'None' && item.projectCount > 0)) {
+        lastMonthTopClient = item;
       }
     });
 
-    return top;
-  }, [financialProjects, selectedYear]);
+    let allTimeStarClient = { name: 'None', revenue: 0, projectCount: 0 };
+    Object.values(allTimeClientMap).forEach((item) => {
+      if (item.revenue > allTimeStarClient.revenue || (allTimeStarClient.name === 'None' && item.projectCount > 0)) {
+        allTimeStarClient = item;
+      }
+    });
 
-  const topPerformers = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const currentMonth = new Date().getMonth();
-    const targetYear = selectedYear !== 'all' ? Number(selectedYear) : currentYear;
-    const targetMonth = selectedMonth !== 'all' ? Number(selectedMonth) : currentMonth;
+    // Employee & Commission aggregations
+    const lastMonthPerformerMap: Record<string, { name: string; email: string; role: string; totalEarned: number; projectCount: number }> = {};
+    const allTimePerformerMap: Record<string, { name: string; email: string; role: string; totalEarned: number; projectCount: number }> = {};
 
-    const employeeEarnings: Record<string, {
-      name: string;
-      email: string;
-      role: string;
-      totalEarnedYear: number;
-      totalEarnedMonth: number;
-      projectCount: number;
-    }> = {};
-
-    const addCommission = (email: string | undefined | null, amount: number, isCurrentMonth: boolean, isCurrentYear: boolean, role: string) => {
+    const recordPerformerCommission = (
+      email: string | undefined | null,
+      amount: number,
+      isLastMonth: boolean,
+      role: string
+    ) => {
       if (!email || amount <= 0) return;
       const cleanEmail = email.trim().toLowerCase();
       const empName = formatIndianName(getEmployeeName(email));
 
-      if (!employeeEarnings[cleanEmail]) {
-        employeeEarnings[cleanEmail] = {
+      // All-Time
+      if (!allTimePerformerMap[cleanEmail]) {
+        allTimePerformerMap[cleanEmail] = {
           name: empName,
           email: cleanEmail,
           role,
-          totalEarnedYear: 0,
-          totalEarnedMonth: 0,
+          totalEarned: 0,
           projectCount: 0
         };
       }
-      if (isCurrentYear) {
-        employeeEarnings[cleanEmail].totalEarnedYear += amount;
-        employeeEarnings[cleanEmail].projectCount += 1;
-      }
-      if (isCurrentMonth && isCurrentYear) {
-        employeeEarnings[cleanEmail].totalEarnedMonth += amount;
+      allTimePerformerMap[cleanEmail].totalEarned += amount;
+      allTimePerformerMap[cleanEmail].projectCount += 1;
+
+      // Last Month
+      if (isLastMonth) {
+        if (!lastMonthPerformerMap[cleanEmail]) {
+          lastMonthPerformerMap[cleanEmail] = {
+            name: empName,
+            email: cleanEmail,
+            role,
+            totalEarned: 0,
+            projectCount: 0
+          };
+        }
+        lastMonthPerformerMap[cleanEmail].totalEarned += amount;
+        lastMonthPerformerMap[cleanEmail].projectCount += 1;
       }
     };
 
     financialProjects.forEach((p) => {
       const d = getProjectDate(p);
-      const projYear = d ? d.getFullYear() : currentYear;
-      const projMonth = d ? d.getMonth() : currentMonth;
-
-      const isYear = selectedYear === 'all' ? true : (projYear === targetYear);
-      const isMonth = selectedMonth === 'all' ? true : (projMonth === targetMonth);
+      const projYear = d ? d.getFullYear() : now.getFullYear();
+      const projMonth = d ? d.getMonth() : now.getMonth();
+      const isLastMonth = (projYear === lastCycleYear && projMonth === lastCycleMonthIndex);
 
       const desComm = safeNumber(p.designerCommission);
       const salesComm = safeNumber(p.salesCommission);
-
       const designerEmail = p.designerEmail;
       const salesPersonEmail = p.salesPersonEmail || p.matchedClient?.salesPersonEmail;
 
       if (designerEmail && desComm > 0) {
-        addCommission(designerEmail, desComm, isMonth, isYear, 'Designer');
+        recordPerformerCommission(designerEmail, desComm, isLastMonth, 'Designer');
       }
       if (salesPersonEmail && salesComm > 0) {
-        addCommission(salesPersonEmail, salesComm, isMonth, isYear, 'Sales');
+        recordPerformerCommission(salesPersonEmail, salesComm, isLastMonth, 'Sales');
       }
     });
 
@@ -1772,19 +2132,45 @@ export default function DashboardPage() {
         const empEmail = rec.employeeEmail || rec.email || rec.employeeId;
         const comm = safeNumber(rec.incentive ?? rec.commission);
         if (empEmail && comm > 0) {
-          addCommission(empEmail, comm, true, true, rec.role || 'Consultant');
+          let recYear = now.getFullYear();
+          let recMonth = now.getMonth();
+          const d = parseSafeDate(rec.createdAt || rec.date || rec.generatedAt);
+          if (d) { recYear = d.getFullYear(); recMonth = d.getMonth(); }
+          if (rec.year) recYear = Number(rec.year);
+          if (rec.month !== undefined) {
+            if (typeof rec.month === 'number') recMonth = rec.month;
+            else if (typeof rec.month === 'string') {
+              const parsedM = parseInt(rec.month, 10);
+              if (!isNaN(parsedM)) recMonth = parsedM;
+              else {
+                const monthNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+                const idx = monthNames.indexOf(rec.month.toLowerCase().trim());
+                if (idx !== -1) recMonth = idx;
+              }
+            }
+          }
+          const isLastMonth = (recYear === lastCycleYear && recMonth === lastCycleMonthIndex);
+          recordPerformerCommission(empEmail, comm, isLastMonth, rec.role || 'Consultant');
         }
       });
     }
 
-    const ranked = Object.values(employeeEarnings).sort((a, b) => b.totalEarnedYear - a.totalEarnedYear);
-    const topPerformer = ranked.length > 0 ? ranked[0] : null;
+    const rankedLastMonthPerformers = Object.values(lastMonthPerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
+    const rankedAllTimePerformers = Object.values(allTimePerformerMap).sort((a, b) => b.totalEarned - a.totalEarned);
 
     return {
-      topPerformer,
-      rankedList: ranked
+      lastCycleMonthName,
+      lastCycleYear,
+      lastMonthTopClient,
+      allTimeStarClient,
+      lastMonthTopPerformer: rankedLastMonthPerformers[0] || null,
+      allTimeTopPerformer: rankedAllTimePerformers[0] || null
     };
-  }, [financialProjects, salaryHistory, selectedMonth, selectedYear, getEmployeeName]);
+  }, [financialProjects, salaryHistory, getEmployeeName]);
+
+  // Backwards-compatible aliases
+  const starClient = performanceRankings.allTimeStarClient;
+  const topPerformers = { topPerformer: performanceRankings.allTimeTopPerformer };
 
     const renderTimeFilterControls = (idPrefix: string) => {
     const selectedMonthLabel = MONTH_OPTIONS.find(m => m.value === selectedMonth)?.label || "All Months";
@@ -1868,18 +2254,24 @@ export default function DashboardPage() {
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-white transition-colors">
       {/* Global Header */}
-      <header className="py-3 flex items-center justify-between px-6 bg-white dark:bg-[#1E1E1E] border-b border-gray-200 dark:border-[#333333] shrink-0 z-10 transition-colors shadow-sm">
-        <div className="flex items-center space-x-3.5">
-          <div className="h-9 w-9 rounded-xl bg-gray-100 dark:bg-[#252525] border border-gray-200 dark:border-[#333333] flex items-center justify-center shrink-0 shadow-sm">
-            <LayoutGrid className="h-5 w-5 text-[#D4AF37]" />
-          </div>
+      <header className="py-3 flex items-center justify-between px-4 sm:px-6 bg-white dark:bg-[#1E1E1E] border-b border-gray-200 dark:border-[#333333] shrink-0 z-10 transition-colors shadow-sm">
+        <div className="flex items-center space-x-3">
+          <button
+            onClick={() => setMobileSidebarOpen(true)}
+            className="md:hidden p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
+            title="Open Menu"
+            aria-label="Open Navigation Menu"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <BrandingIcon className="w-8 h-8 sm:w-9 sm:h-9" />
           <div className="flex flex-col hidden sm:flex">
-            <span className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">Solarithm Universe</span>
-            <span className="text-[11px] text-gray-500 dark:text-gray-400">Executive Project & Financial Management Console</span>
+            <span className="text-base sm:text-lg font-bold text-gray-900 dark:text-white tracking-tight">Solarithm Universe</span>
+            <span className="text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400">Executive Project, Financial & Commercial Management Command</span>
           </div>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center space-x-2 sm:space-x-3">
           <div className="hidden md:block relative w-64 lg:w-80 mr-2">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <Search className="h-4 w-4 text-gray-400" />
@@ -1944,53 +2336,108 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
-        {/* Sidebar */}
-        <aside className="w-64 bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-colors shrink-0">
-          <nav className="flex-1 overflow-y-auto py-4">
-            <ul className="space-y-1.5 px-3">
-              <li>
-                <a 
-                  href="#" 
-                  onClick={(e) => { e.preventDefault(); setActiveTab('Dashboard'); }}
-                  className={`flex items-center px-3 py-2.5 rounded-lg font-medium text-xs transition-colors ${
-                    activeTab === 'Dashboard' 
-                      ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
-                      : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
-                  }`}
-                >
-                  <LayoutGrid className="w-4 h-4 mr-3 text-[#D4AF37]" />
-                  Dashboard
-                </a>
-              </li>
-              {stats.map((item) => (
-                <li key={item.name}>
-                  <a 
-                    href="#" 
-                    onClick={(e) => { e.preventDefault(); setActiveTab(item.name); }}
-                    className={`flex items-center px-3 py-2.5 rounded-lg font-medium text-xs transition-colors ${
-                      activeTab === item.name 
-                        ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
+      {/* Mobile Slide-over Drawer */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div 
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+          <div className="relative flex-1 flex flex-col max-w-xs w-full bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] z-10 shadow-2xl">
+            <div className="p-4 flex items-center justify-between border-b border-gray-200 dark:border-[#333333]">
+              <div className="flex items-center space-x-2.5">
+                <BrandingIcon className="w-7 h-7" />
+                <span className="font-bold text-sm text-gray-900 dark:text-white">Solarithm Universe</span>
+              </div>
+              <button 
+                onClick={() => setMobileSidebarOpen(false)}
+                className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525]"
+                title="Close Navigation"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1">
+              {stats.map((item) => {
+                const isActive = item.name === 'Overview'
+                  ? (activeTab === 'Overview' || activeTab === 'Dashboard')
+                  : activeTab === item.name;
+                return (
+                  <button
+                    key={item.name}
+                    onClick={() => {
+                      setActiveTab(item.name);
+                      setMobileSidebarOpen(false);
+                    }}
+                    className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
                         : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
                     }`}
                   >
-                    <item.icon className={`w-4 h-4 mr-3 ${activeTab === item.name ? 'text-[#D4AF37]' : ''}`} />
-                    {item.name}
-                  </a>
-                </li>
-              ))}
+                    <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                    <span className="truncate">{item.name}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="p-3 border-t border-gray-200 dark:border-[#333333]">
+              <button
+                onClick={() => {
+                  setActiveTab('Settings');
+                  setMobileSidebarOpen(false);
+                }}
+                className={`flex items-center w-full px-3 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                  activeTab === 'Settings'
+                    ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <Settings className={`w-4 h-4 mr-3 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
+                Company Settings
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-1 overflow-hidden">
+        {/* Desktop Sidebar */}
+        <aside className="w-64 bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-colors shrink-0">
+          <nav className="flex-1 overflow-y-auto py-4">
+            <ul className="space-y-1.5 px-3">
+              {stats.map((item) => {
+                const isActive = item.name === 'Overview'
+                  ? (activeTab === 'Overview' || activeTab === 'Dashboard')
+                  : activeTab === item.name;
+                return (
+                  <li key={item.name}>
+                    <button
+                      onClick={() => setActiveTab(item.name)}
+                      className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
+                        isActive 
+                          ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
+                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                      <span className="truncate">{item.name}</span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </nav>
           <div className="p-3 border-t border-gray-200 dark:border-[#333333]">
             <button 
               onClick={() => setActiveTab('Settings')}
-              className={`flex items-center w-full px-3 py-2 rounded-lg font-medium text-xs transition-colors ${
+              className={`flex items-center w-full px-3 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
                 activeTab === 'Settings' 
                   ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold' 
                   : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
               }`}
             >
-              <Settings className={`w-4 h-4 mr-3 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
+              <Settings className={`w-4 h-4 mr-3 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
               Company Settings
             </button>
           </div>
@@ -1998,8 +2445,8 @@ export default function DashboardPage() {
 
         {/* Main Content Area */}
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden bg-gray-50 dark:bg-[#121212] transition-colors">
-          <div className="flex-1 overflow-y-auto p-6 lg:p-8">
-            {activeTab === 'Dashboard' && (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+            {(activeTab === 'Overview' || activeTab === 'Dashboard') && (
               <div className="w-full space-y-8">
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                   <div>
@@ -2010,7 +2457,7 @@ export default function DashboardPage() {
                 </div>
 
                 {/* Enterprise Financial KPI Cards Grid (UIX-01 Light/Dark Contrast Enforced) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
                   {/* 1. Projects & Clients */}
                   <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
                     <div className="flex items-center justify-between">
@@ -2073,7 +2520,7 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  {/* 4. Total Expenses with Toggle */}
+                  {/* 4. Total Expenses with Toggle (Strictly Active Month calculation for M) */}
                   <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-xl p-4 transition-all shadow-sm">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Total Expenses</span>
@@ -2090,7 +2537,7 @@ export default function DashboardPage() {
                           <button
                             key={period}
                             onClick={() => setExpensePeriod(period)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors uppercase ${
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors uppercase cursor-pointer ${
                               expensePeriod === period
                                 ? 'bg-[#D4AF37] text-black font-bold'
                                 : 'bg-gray-100 dark:bg-[#121212] text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
@@ -2099,7 +2546,7 @@ export default function DashboardPage() {
                             {period === 'monthly' ? 'M' : period === 'quarterly' ? 'Q' : period === 'yearly' ? 'Y' : 'All'}
                           </button>
                         ))}
-                        <span className="text-[10px] text-gray-500 ml-auto truncate pl-1">{currentExpenseValue.label}</span>
+                        <span className="text-[10px] text-gray-500 ml-auto truncate pl-1 font-medium">{currentExpenseValue.label}</span>
                       </div>
                     </div>
                   </div>
@@ -2120,8 +2567,46 @@ export default function DashboardPage() {
                       </div>
                       <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
                         <span>Status:</span>
-                        <span className={`font-semibold ${financialMetrics.netProfitPeriod >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                          {financialMetrics.netProfitPeriod >= 0 ? 'Profitable' : 'Loss'}
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                          financialMetrics.netProfitPeriod >= 0 
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' 
+                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                        }`}>
+                          {financialMetrics.netProfitPeriod >= 0 ? 'Profitable' : 'Net Loss'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 6. Pending Approvals KPI Card */}
+                  <div 
+                    onClick={() => setActiveTab('Approvals')}
+                    className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37] rounded-xl p-4 transition-all shadow-sm cursor-pointer group"
+                    title="Click to view Approvals queue"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 group-hover:text-[#D4AF37] transition-colors">
+                        Pending Approvals
+                      </span>
+                      <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:scale-105 transition-transform">
+                        <CheckSquare className="w-4 h-4" />
+                      </div>
+                    </div>
+                    <div className="mt-2">
+                      <div className="flex items-baseline space-x-2">
+                        <span className="text-2xl font-bold text-gray-900 dark:text-white font-mono">
+                          {pendingApprovalsCount}
+                        </span>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">Items Queued</span>
+                      </div>
+                      <div className="mt-2 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-between border-t border-gray-100 dark:border-[#2A2A2A] pt-2">
+                        <span>Action Required:</span>
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                          pendingApprovalsCount > 0 
+                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20' 
+                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                        }`}>
+                          {pendingApprovalsCount > 0 ? 'Review Pending' : 'All Clear'}
                         </span>
                       </div>
                     </div>
@@ -2200,7 +2685,7 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                {/* Master Insights Analytics Grid */}
+                {/* Master Analytics Grid */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
                   {/* Panel 1: Cash Flow Projection */}
                   <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/40 transition-all lg:col-span-2 flex flex-col justify-between shadow-sm">
@@ -2399,9 +2884,9 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  {/* Panel 3: Star Client & Top Performer */}
-                  <div className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Star Client Card */}
+                  {/* Panel 3: Performance Rankings - 4 Dedicated Cards */}
+                  <div className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                    {/* Card 1: Top Client (Best of Last Month N-1) */}
                     <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
                       <div>
                         <div className="flex items-center justify-between mb-3">
@@ -2411,38 +2896,79 @@ export default function DashboardPage() {
                             </div>
                             <div>
                               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                                Star Client
+                                Top Client
                               </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Top Revenue Account</h4>
+                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Best of Last Month ({performanceRankings.lastCycleMonthName})</h4>
                             </div>
                           </div>
-                          <span className="text-[11px] bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] px-2 py-0.5 rounded-full text-gray-600 dark:text-gray-400 font-mono">
-                            Rank #1
+                          <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 font-mono font-semibold">
+                            Cycle N-1
                           </span>
                         </div>
 
                         <div className="mt-2">
-                          <div className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">
-                            {toTitleCase(starClient.name)}
+                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate" title={performanceRankings.lastMonthTopClient.name}>
+                            {toTitleCase(performanceRankings.lastMonthTopClient.name)}
                           </div>
                           <div className="mt-2 flex items-baseline space-x-2">
                             <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(starClient.revenue)}
+                              {formatCurrency(performanceRankings.lastMonthTopClient.revenue)}
                             </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Total Invoiced</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">Settled Revenue</span>
                           </div>
                         </div>
                       </div>
 
                       <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Delivered Projects:</span>
+                        <span>Projects Delivered:</span>
                         <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {starClient.projectCount} {starClient.projectCount === 1 ? 'Project' : 'Projects'}
+                          {performanceRankings.lastMonthTopClient.projectCount} {performanceRankings.lastMonthTopClient.projectCount === 1 ? 'Project' : 'Projects'}
                         </span>
                       </div>
                     </div>
 
-                    {/* Top Performer Card */}
+                    {/* Card 2: All-Time Star Client */}
+                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="flex items-center space-x-2.5">
+                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
+                              <Award className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
+                                Star Client
+                              </span>
+                              <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Star Account</h4>
+                            </div>
+                          </div>
+                          <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
+                            All-Time #1
+                          </span>
+                        </div>
+
+                        <div className="mt-2">
+                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate" title={performanceRankings.allTimeStarClient.name}>
+                            {toTitleCase(performanceRankings.allTimeStarClient.name)}
+                          </div>
+                          <div className="mt-2 flex items-baseline space-x-2">
+                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
+                              {formatCurrency(performanceRankings.allTimeStarClient.revenue)}
+                            </span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Revenue</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+                        <span>Lifetime Projects:</span>
+                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
+                          {performanceRankings.allTimeStarClient.projectCount} {performanceRankings.allTimeStarClient.projectCount === 1 ? 'Project' : 'Projects'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Card 3: Top Performer (Best of Last Month N-1) */}
                     <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
                       <div>
                         <div className="flex items-center justify-between mb-3">
@@ -2454,31 +2980,72 @@ export default function DashboardPage() {
                               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
                                 Top Performer
                               </span>
-                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Commission Growth Leader</h4>
+                              <h4 className="text-xs text-gray-500 dark:text-gray-400">Best of Last Month ({performanceRankings.lastCycleMonthName})</h4>
                             </div>
                           </div>
-                          <span className="text-[11px] bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] px-2 py-0.5 rounded-full text-gray-600 dark:text-gray-400 font-mono">
-                            {topPerformers.topPerformer?.role || 'Team Lead'}
+                          <span className="text-[10px] bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-600 dark:text-amber-400 font-mono font-semibold">
+                            {performanceRankings.lastMonthTopPerformer?.role || 'Top Earner'}
                           </span>
                         </div>
 
                         <div className="mt-2">
-                          <div className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">
-                            {topPerformers.topPerformer ? formatIndianName(topPerformers.topPerformer.name) : 'No Commissions Logged'}
+                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
+                            {performanceRankings.lastMonthTopPerformer ? formatIndianName(performanceRankings.lastMonthTopPerformer.name) : 'No Commissions Logged'}
                           </div>
                           <div className="mt-2 flex items-baseline space-x-2">
                             <span className="text-xl font-bold text-[#D4AF37] font-mono">
-                              {formatCurrency(topPerformers.topPerformer?.totalEarnedYear || 0)}
+                              {formatCurrency(performanceRankings.lastMonthTopPerformer?.totalEarned || 0)}
                             </span>
-                            <span className="text-xs text-gray-500 dark:text-gray-400">Earned This Year</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">Earned in {performanceRankings.lastCycleMonthName}</span>
                           </div>
                         </div>
                       </div>
 
                       <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                        <span>Projects & Pace:</span>
+                        <span>Monthly Deliverables:</span>
                         <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
-                          {topPerformers.topPerformer?.projectCount || 0} Projects • {formatCurrency(topPerformers.topPerformer?.totalEarnedMonth || 0)} this month
+                          {performanceRankings.lastMonthTopPerformer?.projectCount || 0} Projects
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Card 4: All-Time Top Performer */}
+                    <div className="bg-white dark:bg-[#1E1E1E] rounded-xl p-5 border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/60 transition-all shadow-sm flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="flex items-center space-x-2.5">
+                            <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
+                              <Crown className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
+                                Top Performer
+                              </span>
+                              <h4 className="text-xs text-gray-500 dark:text-gray-400">All-Time Top Performer</h4>
+                            </div>
+                          </div>
+                          <span className="text-[10px] bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full text-emerald-600 dark:text-emerald-400 font-mono font-semibold">
+                            {performanceRankings.allTimeTopPerformer?.role || 'Lifetime MVP'}
+                          </span>
+                        </div>
+
+                        <div className="mt-2">
+                          <div className="text-base font-bold text-gray-900 dark:text-white tracking-wide truncate">
+                            {performanceRankings.allTimeTopPerformer ? formatIndianName(performanceRankings.allTimeTopPerformer.name) : 'No Commissions Logged'}
+                          </div>
+                          <div className="mt-2 flex items-baseline space-x-2">
+                            <span className="text-xl font-bold text-[#D4AF37] font-mono">
+                              {formatCurrency(performanceRankings.allTimeTopPerformer?.totalEarned || 0)}
+                            </span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">Lifetime Payout</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2A2A2A] flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+                        <span>Lifetime Projects:</span>
+                        <span className="font-semibold text-gray-800 dark:text-gray-200 font-mono">
+                          {performanceRankings.allTimeTopPerformer?.projectCount || 0} Total Projects
                         </span>
                       </div>
                     </div>
@@ -2488,106 +3055,33 @@ export default function DashboardPage() {
             )}
 
             {/* Other Tabs */}
+            {(activeTab === 'Approvals' || activeTab.toLowerCase() === 'approvals') && (
+              <ApprovalsTab
+                currentEmail={ownerProfile?.email || 'connect@solarithmdesign.com'}
+                currentRole={ownerProfile?.role || 'Executive Partner'}
+                clients={clients || []}
+                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                users={users || []}
+                pricingRules={pricingRules || []}
+                onNavigateToProjects={() => setActiveTab('Projects')}
+                onNavigateToClients={() => setActiveTab('Clients')}
+              />
+            )}
+
+            {/* Enterprise Client Management Module */}
             {(activeTab === 'Clients' || activeTab.toLowerCase() === 'clients') && (
-              <div className="w-full space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2 rounded-lg bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
-                      <Briefcase className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">Approved Clients Directory</h3>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        Verified enterprise client profiles, commercial taxation details, and assigned sales representatives.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                        Sales Rep:
-                      </label>
-                      <select
-                        value={clientSalesFilter}
-                        onChange={(e) => setClientSalesFilter(e.target.value)}
-                        className="bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                      >
-                        <option value="all">All Sales Reps ({clientSalesOptions.length})</option>
-                        {clientSalesOptions.map((rep) => (
-                          <option key={rep.name} value={rep.name}>
-                            {rep.name} ({rep.clientCount})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={clientSearchTerm}
-                        onChange={(e) => setClientSearchTerm(e.target.value)}
-                        placeholder="Search company, contact, city, GSTIN..."
-                        className="bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-[#333333] rounded-lg pl-9 pr-4 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] w-64 sm:w-80"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-white dark:bg-[#1E1E1E] rounded-xl shadow-sm p-5 border border-gray-200 dark:border-[#333333] overflow-hidden">
-                  <div className="overflow-x-auto whitespace-nowrap">
-                    <table className="w-full text-left text-xs whitespace-nowrap">
-                      <thead>
-                        <tr className="text-gray-500 dark:text-gray-400 text-[11px] uppercase border-b border-gray-200 dark:border-[#333333]">
-                          <th className="pb-3 px-4 font-semibold">Company Name</th>
-                          <th className="pb-3 px-4 font-semibold">Contact Person</th>
-                          <th className="pb-3 px-4 font-semibold">Phone</th>
-                          <th className="pb-3 px-4 font-semibold">Email</th>
-                          <th className="pb-3 px-4 font-semibold">City</th>
-                          <th className="pb-3 px-4 font-semibold">GSTIN</th>
-                          <th className="pb-3 px-4 font-semibold">Sales Representative</th>
-                          <th className="pb-3 px-4 font-semibold">Pricing Tier</th>
-                          <th className="pb-3 px-4 font-semibold text-center">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
-                        {displayedClients.length === 0 ? (
-                          <tr>
-                            <td colSpan={9} className="py-8 text-center text-gray-500 dark:text-gray-400">
-                              No clients match the selected search or sales rep filter.
-                            </td>
-                          </tr>
-                        ) : (
-                          displayedClients.map((client, idx) => (
-                            <tr key={client.id || idx} className="hover:bg-gray-50 dark:hover:bg-[#252525] transition-colors">
-                              <td className="py-3 px-4 font-bold text-[#D4AF37]">{toTitleCase(client.companyName)}</td>
-                              <td className="py-3 px-4 text-gray-800 dark:text-gray-200">{formatIndianName(client.contactPerson || '—')}</td>
-                              <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400">{client.phone || client.mobile || '—'}</td>
-                              <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-400 text-[11px]">{client.email || '—'}</td>
-                              <td className="py-3 px-4 text-gray-700 dark:text-gray-300">{toTitleCase(client.city || '—')}</td>
-                              <td className="py-3 px-4 font-mono text-gray-700 dark:text-gray-300">{client.gstin || '—'}</td>
-                              <td className="py-3 px-4 text-gray-700 dark:text-gray-300 font-medium">
-                                {resolveClientSalesName(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName, users)}
-                              </td>
-                              <td className="py-3 px-4">
-                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] text-gray-700 dark:text-gray-300">
-                                  {client.pricingCategory || 'T1'}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4 text-center">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                                  Approved
-                                </span>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
+              <ClientsTab
+                clients={clients || []}
+                users={users || []}
+                proposals={proposals || []}
+                pricingRules={pricingRules || []}
+                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                onClientUpdated={(updatedClient) => {
+                  setClients(prev => prev.map(c => c.id === updatedClient.id ? { ...c, ...updatedClient } : c));
+                }}
+                currentEmail={executiveProfile?.email}
+                currentRole={executiveProfile?.role || 'owner'}
+              />
             )}
 
             {(activeTab === 'Projects' || activeTab.toLowerCase() === 'projects') && (
@@ -2622,40 +3116,53 @@ export default function DashboardPage() {
               />
             )}
 
-            {(activeTab === 'Pricing Rules' || activeTab.toLowerCase() === 'pricing' || activeTab.toLowerCase() === 'pricing rules') && (
-              <PricingRulesView 
+            {(activeTab === 'Commercial Hub' || activeTab.toLowerCase() === 'commercial hub' || activeTab === 'Pricing Rules' || activeTab === 'Proposals') && (
+              <CommercialHub
+                currentEmail={executiveProfile?.email}
+                currentRole={executiveProfile?.role || 'owner'}
+                initialSubTab={commercialHubInitialSubTab}
                 pricingRules={pricingRules || []}
                 commissionRules={commissionRules || []}
-                clients={clients || []}
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                onNavigateToProposals={() => setActiveTab('Proposals')}
-                onNavigateToProjects={() => setActiveTab('Projects')}
-              />
-            )}
-
-            {(activeTab === 'Proposals' || activeTab.toLowerCase() === 'proposals') && (
-              <ProposalsView 
                 proposals={proposals || []}
                 clients={clients || []}
                 projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                pricingRules={pricingRules || []}
-                onNavigateToProjects={() => setActiveTab('Projects')}
                 onNavigateToBilling={() => setActiveTab('Billing')}
-                onNavigateToPricing={() => setActiveTab('Pricing Rules')}
+                onNavigateToProjects={() => setActiveTab('Projects')}
               />
             )}
 
-            {(activeTab === 'Employees' || activeTab.toLowerCase() === 'employees') && (
-              <EmployeeDirectory
+            {/* Consolidated Workforce & Organization Hub (Employees + Departments) */}
+            {(activeTab === 'Workforce Hub' || activeTab.toLowerCase() === 'workforce hub' || activeTab === 'Employees' || activeTab.toLowerCase() === 'employees') && (
+              <WorkforceHub
                 users={users || []}
                 setUsers={setUsers}
                 clients={clients || []}
                 projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
                 onNavigateToSalaryStudio={() => setActiveTab('Salary Studio')}
+                currentEmail={executiveProfile?.email}
+                currentRole={executiveProfile?.role || 'owner'}
               />
             )}
 
-            {(activeTab === 'Settings' || activeTab.toLowerCase() === 'settings') && (
+            {/* App Launcher Satellite Portal */}
+            {(activeTab === 'App Launcher' || activeTab.toLowerCase() === 'app launcher' || activeTab.toLowerCase() === 'launcher') && (
+              <AppLauncherTab
+                currentEmail={executiveProfile?.email}
+                currentRole={executiveProfile?.role || 'owner'}
+                onNavigateToRegistry={() => setActiveTab('App Registry')}
+              />
+            )}
+
+            {/* App Registry Module */}
+            {(activeTab === 'App Registry' || activeTab.toLowerCase() === 'app registry') && (
+              <AppRegistryTab
+                currentEmail={executiveProfile?.email}
+                currentRole={executiveProfile?.role || 'owner'}
+                users={users}
+              />
+            )}
+
+            {(activeTab === 'Settings' || activeTab.toLowerCase() === 'settings' || activeTab === 'Company Settings' || activeTab.toLowerCase() === 'company settings') && (
               <CompanySettingsView onNavigateToBilling={() => setActiveTab('Billing')} />
             )}
           </div>
@@ -2675,6 +3182,23 @@ export default function DashboardPage() {
           }}
           onSave={handleUpdateProject}
           isSaving={false}
+        />
+      )}
+
+      {/* Edit Client Modal */}
+      {editingClient && (
+        <EditClientModal
+          isOpen={Boolean(editingClient)}
+          client={editingClient}
+          users={users}
+          pricingRules={pricingRules}
+          onClose={() => setEditingClient(null)}
+          onClientUpdated={(updatedClient) => {
+            setClients((prev) =>
+              prev.map((c) => (c.id === updatedClient.id ? { ...c, ...updatedClient } : c))
+            );
+            setEditingClient(null);
+          }}
         />
       )}
 

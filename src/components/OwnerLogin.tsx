@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import BrandingIcon from '@/src/components/BrandingIcon';
 import { 
   ShieldCheck, 
   Lock, 
@@ -490,14 +491,14 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
       <div className="w-full max-w-md bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] hover:border-[#D4AF37]/50 rounded-2xl shadow-xl p-8 relative z-10 transition-colors">
         {/* Brand header */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-gray-100 dark:bg-[#252525] border border-gray-200 dark:border-[#3A3A3A] shadow-inner mb-3">
-            <LayoutGrid className="h-7 w-7 text-[#D4AF37]" />
+          <div className="mb-3 flex justify-center">
+            <BrandingIcon className="w-14 h-14" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">
             Solarithm Universe
           </h1>
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            Executive Project &amp; Financial Management Console
+            Executive Project, Financial &amp; Commercial Management Command
           </p>
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] text-xs font-semibold mt-3">

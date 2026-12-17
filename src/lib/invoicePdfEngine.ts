@@ -87,6 +87,13 @@ export interface InvoiceClient {
   quotFormat?: string;
   address: string;
   createdAt?: string;
+  salesPersonEmail?: string;
+  salesPerson?: string;
+  salesPersonName?: string;
+  state?: string;
+  billingState?: string;
+  stateName?: string;
+  city?: string;
 }
 
 export interface InvoiceRow {
@@ -349,6 +356,177 @@ export interface ClientGSTRule {
  * 1. Checks GSTIN first two digits (State Code 24 = Gujarat -> CGST 9% + SGST 9%, IGST 0%)
  * 2. Checks billing state / address (Gujarat -> CGST 9% + SGST 9%, Outside Gujarat -> IGST 18%)
  */
+export const INDIAN_GST_STATE_MAP: Record<string, string> = {
+  '01': 'Jammu & Kashmir',
+  '02': 'Himachal Pradesh',
+  '03': 'Punjab',
+  '04': 'Chandigarh',
+  '05': 'Uttarakhand',
+  '06': 'Haryana',
+  '07': 'Delhi',
+  '08': 'Rajasthan',
+  '09': 'Uttar Pradesh',
+  '10': 'Bihar',
+  '11': 'Sikkim',
+  '12': 'Arunachal Pradesh',
+  '13': 'Nagaland',
+  '14': 'Manipur',
+  '15': 'Mizoram',
+  '16': 'Tripura',
+  '17': 'Meghalaya',
+  '18': 'Assam',
+  '19': 'West Bengal',
+  '20': 'Jharkhand',
+  '21': 'Odisha',
+  '22': 'Chhattisgarh',
+  '23': 'Madhya Pradesh',
+  '24': 'Gujarat',
+  '25': 'Daman & Diu',
+  '26': 'Dadra & Nagar Haveli',
+  '27': 'Maharashtra',
+  '29': 'Karnataka',
+  '30': 'Goa',
+  '31': 'Lakshadweep',
+  '32': 'Kerala',
+  '33': 'Tamil Nadu',
+  '34': 'Puducherry',
+  '35': 'Andaman & Nicobar',
+  '36': 'Telangana',
+  '37': 'Andhra Pradesh',
+  '38': 'Ladakh'
+};
+
+const CITY_KEYWORD_STATE_MAP: Record<string, { stateName: string; stateCode: string }> = {
+  // Gujarat
+  surat: { stateName: 'Gujarat', stateCode: '24' },
+  ahmedabad: { stateName: 'Gujarat', stateCode: '24' },
+  vadodara: { stateName: 'Gujarat', stateCode: '24' },
+  baroda: { stateName: 'Gujarat', stateCode: '24' },
+  rajkot: { stateName: 'Gujarat', stateCode: '24' },
+  gandhinagar: { stateName: 'Gujarat', stateCode: '24' },
+  bhavnagar: { stateName: 'Gujarat', stateCode: '24' },
+  jamnagar: { stateName: 'Gujarat', stateCode: '24' },
+  anand: { stateName: 'Gujarat', stateCode: '24' },
+  bharuch: { stateName: 'Gujarat', stateCode: '24' },
+  navsari: { stateName: 'Gujarat', stateCode: '24' },
+  vapi: { stateName: 'Gujarat', stateCode: '24' },
+  valsad: { stateName: 'Gujarat', stateCode: '24' },
+  morbi: { stateName: 'Gujarat', stateCode: '24' },
+  junagadh: { stateName: 'Gujarat', stateCode: '24' },
+  mehsana: { stateName: 'Gujarat', stateCode: '24' },
+  gujarat: { stateName: 'Gujarat', stateCode: '24' },
+  
+  // Maharashtra
+  mumbai: { stateName: 'Maharashtra', stateCode: '27' },
+  thane: { stateName: 'Maharashtra', stateCode: '27' },
+  pune: { stateName: 'Maharashtra', stateCode: '27' },
+  nagpur: { stateName: 'Maharashtra', stateCode: '27' },
+  nashik: { stateName: 'Maharashtra', stateCode: '27' },
+  aurangabad: { stateName: 'Maharashtra', stateCode: '27' },
+  sambhajinagar: { stateName: 'Maharashtra', stateCode: '27' },
+  kolhapur: { stateName: 'Maharashtra', stateCode: '27' },
+  solapur: { stateName: 'Maharashtra', stateCode: '27' },
+  amravati: { stateName: 'Maharashtra', stateCode: '27' },
+  maharashtra: { stateName: 'Maharashtra', stateCode: '27' },
+
+  // Rajasthan
+  jaipur: { stateName: 'Rajasthan', stateCode: '08' },
+  jodhpur: { stateName: 'Rajasthan', stateCode: '08' },
+  udaipur: { stateName: 'Rajasthan', stateCode: '08' },
+  kota: { stateName: 'Rajasthan', stateCode: '08' },
+  bikaner: { stateName: 'Rajasthan', stateCode: '08' },
+  ajmer: { stateName: 'Rajasthan', stateCode: '08' },
+  rajasthan: { stateName: 'Rajasthan', stateCode: '08' },
+
+  // Madhya Pradesh
+  indore: { stateName: 'Madhya Pradesh', stateCode: '23' },
+  bhopal: { stateName: 'Madhya Pradesh', stateCode: '23' },
+  gwalior: { stateName: 'Madhya Pradesh', stateCode: '23' },
+  jabalpur: { stateName: 'Madhya Pradesh', stateCode: '23' },
+  ujjain: { stateName: 'Madhya Pradesh', stateCode: '23' },
+  madhya: { stateName: 'Madhya Pradesh', stateCode: '23' },
+
+  // Andhra Pradesh
+  vijayawada: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  visakhapatnam: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  vizag: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  guntur: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  nellore: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  tirupati: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  kurnool: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  kakinada: { stateName: 'Andhra Pradesh', stateCode: '37' },
+  andhra: { stateName: 'Andhra Pradesh', stateCode: '37' },
+
+  // Telangana
+  hyderabad: { stateName: 'Telangana', stateCode: '36' },
+  secunderabad: { stateName: 'Telangana', stateCode: '36' },
+  warangal: { stateName: 'Telangana', stateCode: '36' },
+  telangana: { stateName: 'Telangana', stateCode: '36' },
+
+  // Karnataka
+  bengaluru: { stateName: 'Karnataka', stateCode: '29' },
+  bangalore: { stateName: 'Karnataka', stateCode: '29' },
+  mysuru: { stateName: 'Karnataka', stateCode: '29' },
+  mysore: { stateName: 'Karnataka', stateCode: '29' },
+  hubballi: { stateName: 'Karnataka', stateCode: '29' },
+  mangaluru: { stateName: 'Karnataka', stateCode: '29' },
+  karnataka: { stateName: 'Karnataka', stateCode: '29' },
+
+  // Tamil Nadu
+  chennai: { stateName: 'Tamil Nadu', stateCode: '33' },
+  coimbatore: { stateName: 'Tamil Nadu', stateCode: '33' },
+  madurai: { stateName: 'Tamil Nadu', stateCode: '33' },
+  salem: { stateName: 'Tamil Nadu', stateCode: '33' },
+  tiruppur: { stateName: 'Tamil Nadu', stateCode: '33' },
+  tamil: { stateName: 'Tamil Nadu', stateCode: '33' },
+
+  // Delhi
+  delhi: { stateName: 'Delhi', stateCode: '07' },
+
+  // Haryana
+  gurugram: { stateName: 'Haryana', stateCode: '06' },
+  gurgaon: { stateName: 'Haryana', stateCode: '06' },
+  faridabad: { stateName: 'Haryana', stateCode: '06' },
+  panipat: { stateName: 'Haryana', stateCode: '06' },
+  haryana: { stateName: 'Haryana', stateCode: '06' },
+
+  // Uttar Pradesh
+  noida: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  lucknow: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  kanpur: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  ghaziabad: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  varanasi: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  agra: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  prayagraj: { stateName: 'Uttar Pradesh', stateCode: '09' },
+  uttar: { stateName: 'Uttar Pradesh', stateCode: '09' },
+
+  // Punjab
+  chandigarh: { stateName: 'Punjab', stateCode: '03' },
+  ludhiana: { stateName: 'Punjab', stateCode: '03' },
+  amritsar: { stateName: 'Punjab', stateCode: '03' },
+  punjab: { stateName: 'Punjab', stateCode: '03' },
+
+  // West Bengal
+  kolkata: { stateName: 'West Bengal', stateCode: '19' },
+  howrah: { stateName: 'West Bengal', stateCode: '19' },
+  bengal: { stateName: 'West Bengal', stateCode: '19' },
+
+  // Kerala
+  kochi: { stateName: 'Kerala', stateCode: '32' },
+  trivandrum: { stateName: 'Kerala', stateCode: '32' },
+  thiruvananthapuram: { stateName: 'Kerala', stateCode: '32' },
+  kerala: { stateName: 'Kerala', stateCode: '32' },
+
+  // Goa
+  goa: { stateName: 'Goa', stateCode: '30' },
+  panaji: { stateName: 'Goa', stateCode: '30' }
+};
+
+/**
+ * Directive 4: Location-Based GST Rule Engine with Full 37-State Code Dictionary
+ * 1. Checks GSTIN first two digits (e.g. 24 = Gujarat, 27 = Maharashtra, etc.)
+ * 2. Checks city / address keywords (Surat/Ahmedabad -> Gujarat, Mumbai/Pune -> Maharashtra, etc.)
+ */
 export function determineClientGSTRule(client: any): ClientGSTRule {
   if (!client) {
     return {
@@ -362,11 +540,12 @@ export function determineClientGSTRule(client: any): ClientGSTRule {
     };
   }
 
-  // 1. Check GSTIN first two digits
+  // 1. Check GSTIN first two digits against 37 Indian State Codes
   const rawGstin = String(client.gstin || client.gstNumber || client.gst || '').trim();
   const gstinMatch = rawGstin.match(/^(\d{2})/);
   if (gstinMatch) {
     const code = gstinMatch[1];
+    const resolvedName = INDIAN_GST_STATE_MAP[code] || (code === '24' ? 'Gujarat' : `State Code ${code}`);
     if (code === '24') {
       return {
         isGujarat: true,
@@ -381,100 +560,73 @@ export function determineClientGSTRule(client: any): ClientGSTRule {
       return {
         isGujarat: false,
         stateCode: code,
-        stateName: `State Code ${code}`,
+        stateName: resolvedName,
         cgst: 0,
         sgst: 0,
         igst: 18,
-        ruleLabel: `Out-of-State (State Code ${code}) • Inter-State (IGST 18%)`
+        ruleLabel: `${resolvedName} (State Code ${code}) • Inter-State (IGST 18%)`
       };
     }
   }
 
-  // 2. Check billing state or address fields
+  // 2. Check billing state or explicit state fields
   const stateCandidate = String(
     client.state ||
     client.billingState ||
     (typeof client.billingAddress === 'object' && client.billingAddress?.state) ||
     (typeof client.address === 'object' && client.address?.state) ||
     ''
-  ).trim().toLowerCase();
+  ).trim();
 
   if (stateCandidate) {
-    if (stateCandidate.includes('gujarat') || stateCandidate === 'gj' || stateCandidate.includes('guj')) {
+    const lowerState = stateCandidate.toLowerCase();
+    // Check if stateCandidate matches an Indian state name
+    for (const [code, sName] of Object.entries(INDIAN_GST_STATE_MAP)) {
+      if (lowerState === sName.toLowerCase() || lowerState.includes(sName.toLowerCase())) {
+        const isGj = code === '24';
+        return {
+          isGujarat: isGj,
+          stateCode: code,
+          stateName: sName,
+          cgst: isGj ? 9 : 0,
+          sgst: isGj ? 9 : 0,
+          igst: isGj ? 0 : 18,
+          ruleLabel: isGj
+            ? 'Gujarat (State Code 24) • Intra-State (CGST 9% + SGST 9%)'
+            : `${sName} (State Code ${code}) • Inter-State (IGST 18%)`
+        };
+      }
+    }
+  }
+
+  // 3. Fallback: scan city and address strings
+  const searchScope = [
+    String(client.city || ''),
+    typeof client.billingAddress === 'string' ? client.billingAddress : '',
+    typeof client.address === 'string' ? client.address : '',
+    typeof client.fullAddress === 'string' ? client.fullAddress : '',
+    typeof client.billingAddress === 'object' && client.billingAddress !== null ? Object.values(client.billingAddress).join(' ') : '',
+    typeof client.address === 'object' && client.address !== null ? Object.values(client.address).join(' ') : ''
+  ].join(' ').toLowerCase();
+
+  for (const [kw, info] of Object.entries(CITY_KEYWORD_STATE_MAP)) {
+    if (searchScope.includes(kw)) {
+      const isGj = info.stateCode === '24';
       return {
-        isGujarat: true,
-        stateCode: '24',
-        stateName: 'Gujarat',
-        cgst: 9,
-        sgst: 9,
-        igst: 0,
-        ruleLabel: 'Gujarat (State Code 24) • Intra-State (CGST 9% + SGST 9%)'
-      };
-    } else {
-      const formattedState = stateCandidate.charAt(0).toUpperCase() + stateCandidate.slice(1);
-      return {
-        isGujarat: false,
-        stateCode: 'OS',
-        stateName: formattedState,
-        cgst: 0,
-        sgst: 0,
-        igst: 18,
-        ruleLabel: `${formattedState} • Inter-State (IGST 18%)`
+        isGujarat: isGj,
+        stateCode: info.stateCode,
+        stateName: info.stateName,
+        cgst: isGj ? 9 : 0,
+        sgst: isGj ? 9 : 0,
+        igst: isGj ? 0 : 18,
+        ruleLabel: isGj
+          ? 'Gujarat (State Code 24) • Intra-State (CGST 9% + SGST 9%)'
+          : `${info.stateName} (State Code ${info.stateCode}) • Inter-State (IGST 18%)`
       };
     }
   }
 
-  // 3. Fallback: scan address string
-  const fullAddress = String(
-    (typeof client.billingAddress === 'string' && client.billingAddress) ||
-    (typeof client.address === 'string' && client.address) ||
-    (typeof client.billingAddress === 'object' && client.billingAddress !== null ? Object.values(client.billingAddress).join(' ') : '') ||
-    (typeof client.address === 'object' && client.address !== null ? Object.values(client.address).join(' ') : '') ||
-    ''
-  ).toLowerCase();
-
-  if (
-    fullAddress.includes('gujarat') ||
-    fullAddress.includes('ahmedabad') ||
-    fullAddress.includes('surat') ||
-    fullAddress.includes('vadodara') ||
-    fullAddress.includes('rajkot') ||
-    fullAddress.includes('gandhinagar') ||
-    fullAddress.includes('bhavnagar') ||
-    fullAddress.includes('jamnagar')
-  ) {
-    return {
-      isGujarat: true,
-      stateCode: '24',
-      stateName: 'Gujarat',
-      cgst: 9,
-      sgst: 9,
-      igst: 0,
-      ruleLabel: 'Gujarat (State Code 24) • Intra-State (CGST 9% + SGST 9%)'
-    };
-  }
-
-  const otherStates = [
-    'maharashtra', 'mumbai', 'pune', 'rajasthan', 'jaipur', 'delhi',
-    'karnataka', 'bengaluru', 'bangalore', 'tamil nadu', 'chennai',
-    'telangana', 'hyderabad', 'uttar pradesh', 'madhya pradesh',
-    'haryana', 'punjab', 'kerala', 'west bengal', 'kolkata'
-  ];
-  const matchedOther = otherStates.find((s) => fullAddress.includes(s));
-  if (matchedOther) {
-    const formatted = matchedOther.charAt(0).toUpperCase() + matchedOther.slice(1);
-    return {
-      isGujarat: false,
-      stateCode: 'OS',
-      stateName: formatted,
-      cgst: 0,
-      sgst: 0,
-      igst: 18,
-      ruleLabel: `${formatted} • Inter-State (IGST 18%)`
-    };
-  }
-
-  // Default to Gujarat (Solarithm base location)
+  // 4. Default to Gujarat (Solarithm headquarters base location)
   return {
     isGujarat: true,
     stateCode: '24',

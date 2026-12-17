@@ -32,8 +32,10 @@ import {
 } from 'lucide-react';
 import {
   ResponsiveContainer,
+  ComposedChart,
   BarChart,
   Bar,
+  Line,
   XAxis,
   YAxis,
   Tooltip as RechartsTooltip,
@@ -128,20 +130,43 @@ function readAndResizeImage(file: File, maxDim: number, callback: (dataUrl: stri
 const CustomBillingTooltip = ({ active, payload }: any) => {
   if (active && payload && payload.length) {
     const data = payload[0].payload;
+    const invoiced = data.invoiced ?? data.billed ?? 0;
+    const cleared = data.cleared ?? 0;
+    const efficiency = data.efficiency ?? (invoiced > 0 ? Math.min(100, Math.round((cleared / invoiced) * 100)) : 0);
+
     return (
-      <div className="bg-[#141414]/95 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl p-3 shadow-2xl text-xs space-y-1.5 min-w-[170px]">
-        <div className="text-gray-400 font-semibold tracking-wider uppercase text-[10px] pb-1 border-b border-[#2A2A2A]">
-          {data.name}
-        </div>
-        <div className="flex items-center justify-between gap-4 pt-0.5">
-          <span className="text-gray-400">Invoiced:</span>
-          <span className="font-mono font-bold text-[#D4AF37] text-sm">
-            {fmtINR(data.billed || 0)}
+      <div className="bg-white/95 dark:bg-[#141414]/95 backdrop-blur-md border border-gray-200 dark:border-[#D4AF37]/30 rounded-xl p-3.5 shadow-2xl text-xs space-y-2 min-w-[210px] transition-colors">
+        <div className="flex items-center justify-between pb-1.5 border-b border-gray-200 dark:border-[#2A2A2A]">
+          <span className="text-gray-700 dark:text-gray-300 font-bold tracking-wider uppercase text-[11px]">
+            {data.name}
+          </span>
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
+            {efficiency}% Cleared
           </span>
         </div>
-        <div className="flex items-center justify-between gap-4 text-[11px]">
-          <span className="text-gray-400">Total Invoices:</span>
-          <span className="font-mono font-semibold text-gray-200">
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-gray-500 dark:text-gray-400 flex items-center gap-1.5 text-[11px]">
+              <span className="w-2 h-2 rounded-full bg-[#D4AF37]" />
+              Invoiced:
+            </span>
+            <span className="font-mono font-bold text-gray-900 dark:text-[#D4AF37] text-xs">
+              {fmtINR(invoiced)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-gray-500 dark:text-gray-400 flex items-center gap-1.5 text-[11px]">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              Cleared (Paid):
+            </span>
+            <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-xs">
+              {fmtINR(cleared)}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-4 text-[11px] pt-1.5 border-t border-gray-100 dark:border-[#222222]">
+          <span className="text-gray-400 dark:text-gray-500">Invoices Generated:</span>
+          <span className="font-mono font-semibold text-gray-700 dark:text-gray-200">
             {data.count || 0}
           </span>
         </div>
@@ -320,7 +345,7 @@ export default function BillingModule({
     });
 
     // 3. Ensure executive owners are included as valid sales reps
-    const defaultOwners = ['Jay Shah (Owner)', 'Deep Davara (Owner)', 'Solarithm Owner (Owner)'];
+    const defaultOwners = ['Jay Shah', 'Deep Davara', 'Solarithm Owner'];
     defaultOwners.forEach((ownerName) => {
       if (!namesList.some((n) => areIndianNamesMatching(n, ownerName))) {
         namesList.push(ownerName);
@@ -611,18 +636,25 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [externalClients, projectsInSelectedMonth, billingMonth]);
 
-  // Monthly Billing Activity for Dashboard Chart (Recharts)
+  // Trailing 10-Month Composed Billing & Cleared Revenue Activity (Recharts)
   const billingChartData = useMemo(() => {
-    const monthMap = new Map<string, { name: string; billed: number; count: number }>();
+    const monthMap = new Map<string, {
+      name: string;
+      invoiced: number;
+      cleared: number;
+      efficiency: number;
+      count: number;
+      billed: number;
+    }>();
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     
-    // Generate trailing 6 months bucket
+    // Generate trailing 10 months bucket
     const now = new Date();
-    for (let i = 5; i >= 0; i--) {
+    for (let i = 9; i >= 0; i--) {
       const target = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const ym = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`;
       const label = `${monthNames[target.getMonth()]} '${String(target.getFullYear()).slice(2)}`;
-      monthMap.set(ym, { name: label, billed: 0, count: 0 });
+      monthMap.set(ym, { name: label, invoiced: 0, cleared: 0, efficiency: 0, count: 0, billed: 0 });
     }
 
     invoices.forEach((inv) => {
@@ -631,19 +663,30 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
         const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
         if (monthMap.has(ym)) {
           const entry = monthMap.get(ym)!;
-          entry.billed += safeNumber(inv.totals?.payable ?? inv.amountReceived ?? 0);
+          const invoicePayable = safeNumber(inv.totals?.payable ?? inv.amountReceived ?? 0);
+          entry.invoiced += invoicePayable;
+          entry.billed += invoicePayable;
           entry.count += 1;
+
+          // Compute cleared (paid) revenue
+          const status = String(inv.status || '').toUpperCase();
+          if (status === 'PAID') {
+            entry.cleared += invoicePayable;
+          } else if (status === 'PARTIALLY_PAID') {
+            entry.cleared += safeNumber(inv.amountReceived ?? 0);
+          } else if (safeNumber(inv.amountReceived) > 0) {
+            entry.cleared += safeNumber(inv.amountReceived);
+          }
         }
       }
     });
 
+    monthMap.forEach((entry) => {
+      entry.efficiency = entry.invoiced > 0 ? Math.min(100, Math.round((entry.cleared / entry.invoiced) * 100)) : 0;
+    });
+
     return Array.from(monthMap.values());
   }, [invoices]);
-
-  // Directive 4: Location-Based GST Rule determined dynamically from client location
-  const activeGSTRule = useMemo(() => {
-    return determineClientGSTRule(currentInvoice.client);
-  }, [currentInvoice.client]);
 
   // Selected client object with package details & commercial model
   const selectedClientObject = useMemo(() => {
@@ -652,6 +695,19 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     if (fromMonth) return fromMonth;
     return externalClients.find((c) => c.id === currentInvoice.clientId) || null;
   }, [currentInvoice.clientId, filteredClientsForMonth, externalClients]);
+
+  // Directive 4: Location-Based GST Rule determined dynamically from client location
+  const activeGSTRule = useMemo(() => {
+    const merged = {
+      ...selectedClientObject,
+      ...currentInvoice.client,
+      gstin: currentInvoice.client?.gstin || selectedClientObject?.gstin || selectedClientObject?.gstNumber || '',
+      city: currentInvoice.client?.city || selectedClientObject?.city || '',
+      address: currentInvoice.client?.address || selectedClientObject?.address || selectedClientObject?.fullAddress || '',
+      state: currentInvoice.client?.state || selectedClientObject?.state || selectedClientObject?.billingState || ''
+    };
+    return determineClientGSTRule(merged);
+  }, [currentInvoice.client, selectedClientObject]);
 
   // Handle generating upfront subscription retainer invoice
   const handleGeneratePackageInvoice = (invoiceType: "PACKAGE_RETAINER" | "PACKAGE_RENEWAL" = "PACKAGE_RETAINER") => {
@@ -1253,95 +1309,98 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           });
 
           if (matchingInvoices.length > 0) {
-            // Prior Invoice is PAID
-            const paidInvoices = matchingInvoices.filter((inv) => {
-              const st = String(inv.status || '').toUpperCase().trim();
-              return st === 'PAID' || st === 'SETTLED' || st === 'FULL';
-            });
+            let priorCollectedAmount = 0;
+            const priorInvNumbers: string[] = [];
+            let hasPaidInvoice = false;
+            let hasPendingInvoice = false;
 
-            if (paidInvoices.length > 0) {
-              let previouslyPaidAmount = 0;
-              let paidInvNumbers: string[] = [];
+            matchingInvoices.forEach((pInv) => {
+              const st = String(pInv.status || '').toUpperCase().trim();
+              if (st === 'CANCELLED') return;
 
-              paidInvoices.forEach((pInv) => {
-                paidInvNumbers.push(pInv.invNo || 'Prior');
-                (pInv.rows || []).forEach((r: any) => {
-                  const rProjId = String(r.projectId || '').trim();
-                  const rDesc = String(r.desc || '').toLowerCase();
-                  if (rProjId === p.id || (p.projectName && rDesc.includes(String(p.projectName).toLowerCase()))) {
-                    previouslyPaidAmount += Number(r.charge) || 0;
-                  }
-                });
-              });
-
-              if (previouslyPaidAmount > 0) {
-                totalAdvanceCredit += previouslyPaidAmount;
-
-                // Old scope from upgrade history or default
-                const prevScopeName = p.upgradeHistory && p.upgradeHistory.length > 0
-                  ? p.upgradeHistory[p.upgradeHistory.length - 1].previousScope
-                  : 'Previous Scope';
-
-                return {
-                  id: uid('row'),
-                  desc: `${projName} — Upgraded to ${scope} (Full Package)`,
-                  scope,
-                  kw,
-                  charge: evaluatedFullCost,
-                  projectId: p.id
-                };
-              }
-            }
-
-            // Prior Invoice is PENDING / UNPAID
-            const pendingInvoices = matchingInvoices.filter((inv) => {
-              const st = String(inv.status || '').toUpperCase().trim();
-              return st === 'PENDING' || st === 'PARTIALLY_PAID';
-            });
-
-            if (pendingInvoices.length > 0) {
-              const pInv = pendingInvoices[0];
-              let priorBilledAmount = 0;
+              let projectRowCharge = 0;
               (pInv.rows || []).forEach((r: any) => {
                 const rProjId = String(r.projectId || '').trim();
                 const rDesc = String(r.desc || '').toLowerCase();
                 if (rProjId === p.id || (p.projectName && rDesc.includes(String(p.projectName).toLowerCase()))) {
-                  priorBilledAmount += Number(r.charge) || 0;
+                  projectRowCharge += Number(r.charge) || 0;
                 }
               });
 
-              detectedPendingNotices.push({
-                projectId: p.id,
-                projectName: projName,
-                invNo: pInv.invNo || 'Pending',
-                oldAmount: priorBilledAmount,
-                newAmount: evaluatedFullCost,
-                deltaAmount: Math.max(0, evaluatedFullCost - priorBilledAmount),
-                invoiceId: pInv.id
-              });
-
-              if (pendingResolutionMode === 'delta') {
-                const delta = Math.max(0, evaluatedFullCost - priorBilledAmount);
-                return {
-                  id: uid('row'),
-                  desc: `${projName} (Incremental Upgrade Delta - Prior Inv #${pInv.invNo} ₹${priorBilledAmount.toLocaleString('en-IN')})`,
-                  scope,
-                  kw,
-                  charge: delta,
-                  projectId: p.id
-                };
-              } else {
-                // Full amount billing
-                return {
-                  id: uid('row'),
-                  desc: `${projName} (Full Scope Upgrade - Superseding Inv #${pInv.invNo})`,
-                  scope,
-                  kw,
-                  charge: evaluatedFullCost,
-                  projectId: p.id
-                };
+              if (pInv.invNo) {
+                priorInvNumbers.push(pInv.invNo);
               }
+
+              if (st === 'PAID' || st === 'SETTLED' || st === 'FULL') {
+                hasPaidInvoice = true;
+                const collected = projectRowCharge > 0
+                  ? projectRowCharge
+                  : (Number(pInv.totals?.payable) || Number(pInv.amountReceived) || 0);
+                priorCollectedAmount += collected;
+              } else if (st === 'PARTIALLY_PAID') {
+                hasPendingInvoice = true;
+                const invoiceReceived = Number(pInv.amountReceived) || 0;
+                if (invoiceReceived > 0) {
+                  const invoiceTotal = Number(pInv.totals?.payable) || Number(pInv.totals?.subtotal) || projectRowCharge || 1;
+                  const rowShare = (pInv.rows || []).length <= 1
+                    ? invoiceReceived
+                    : Math.min(projectRowCharge, Math.round(invoiceReceived * (projectRowCharge / invoiceTotal)));
+                  priorCollectedAmount += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
+                }
+                detectedPendingNotices.push({
+                  projectId: p.id,
+                  projectName: projName,
+                  invNo: pInv.invNo || 'Partially Paid',
+                  oldAmount: projectRowCharge,
+                  newAmount: evaluatedFullCost,
+                  deltaAmount: Math.max(0, evaluatedFullCost - projectRowCharge),
+                  invoiceId: pInv.id
+                });
+              } else if (st === 'PENDING') {
+                hasPendingInvoice = true;
+                const invoiceReceived = Number(pInv.amountReceived) || 0;
+                if (invoiceReceived > 0) {
+                  const invoiceTotal = Number(pInv.totals?.payable) || Number(pInv.totals?.subtotal) || projectRowCharge || 1;
+                  const rowShare = (pInv.rows || []).length <= 1
+                    ? invoiceReceived
+                    : Math.min(projectRowCharge, Math.round(invoiceReceived * (projectRowCharge / invoiceTotal)));
+                  priorCollectedAmount += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
+                }
+                detectedPendingNotices.push({
+                  projectId: p.id,
+                  projectName: projName,
+                  invNo: pInv.invNo || 'Pending',
+                  oldAmount: projectRowCharge,
+                  newAmount: evaluatedFullCost,
+                  deltaAmount: Math.max(0, evaluatedFullCost - projectRowCharge),
+                  invoiceId: pInv.id
+                });
+              }
+            });
+
+            if (priorCollectedAmount > 0) {
+              totalAdvanceCredit += priorCollectedAmount;
             }
+
+            // Line item charge MUST ALWAYS be evaluatedFullCost (never 0)
+            const invListStr = Array.from(new Set(priorInvNumbers)).join(', ') || 'Prior';
+            let desc = projName;
+            if (priorCollectedAmount > 0) {
+              desc = `${projName} (Prior Inv #${invListStr} Paid ₹${priorCollectedAmount.toLocaleString('en-IN')})`;
+            } else if (hasPendingInvoice) {
+              desc = `${projName} (Full Scope Upgrade - Superseding Inv #${invListStr})`;
+            } else if (hasPaidInvoice) {
+              desc = `${projName} — Upgraded to ${scope} (Full Package)`;
+            }
+
+            return {
+              id: uid('row'),
+              desc,
+              scope,
+              kw,
+              charge: evaluatedFullCost,
+              projectId: p.id
+            };
           }
 
           // Standard First-Time Project Billing
@@ -1703,37 +1762,47 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
       {/* Tab 1: Dashboard */}
       {activeBillingTab === 'dashboard' && (
         <div className="w-full space-y-6">
-          {/* Monthly Invoicing Volume Chart (Recharts with minWidth and minHeight) */}
+          {/* Monthly Invoicing & Cleared Volume Chart (Recharts ComposedChart) */}
           <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl p-5 shadow-sm transition-colors">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-200 dark:border-[#333333] mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-gray-200 dark:border-[#333333] mb-4 gap-2">
               <div className="flex items-center space-x-2">
                 <Receipt className="w-4 h-4 text-[#D4AF37]" />
-                <h3 className="text-sm font-bold text-gray-900 dark:text-white">Monthly Billing Activity</h3>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white">Monthly Billing & Cleared Revenue</h3>
               </div>
-              <span className="text-[11px] text-gray-500 font-mono">Trailing 6 Months Invoicing Trend</span>
+              <div className="flex items-center space-x-3 text-[11px] font-mono">
+                <div className="flex items-center space-x-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[#D4AF37]" />
+                  <span className="text-gray-600 dark:text-gray-400">Invoiced</span>
+                </div>
+                <div className="flex items-center space-x-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                  <span className="text-gray-600 dark:text-gray-400">Cleared (Paid)</span>
+                </div>
+                <span className="text-gray-400 dark:text-gray-500 hidden md:inline">| Trailing 10 Months</span>
+              </div>
             </div>
-            <div className="w-full h-64 min-h-[256px] min-w-0 pt-2">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={240}>
-                <BarChart data={billingChartData} margin={{ top: 15, right: 15, left: -10, bottom: 0 }}>
+            <div className="w-full h-72 min-h-[280px] min-w-0 pt-2">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={260}>
+                <ComposedChart data={billingChartData} margin={{ top: 15, right: 15, left: -10, bottom: 0 }}>
                   <defs>
                     <linearGradient id="billingGoldGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#D4AF37" stopOpacity={1} />
-                      <stop offset="100%" stopColor="#A87A00" stopOpacity={0.85} />
+                      <stop offset="0%" stopColor="#D4AF37" stopOpacity={0.95} />
+                      <stop offset="100%" stopColor="#B38B1C" stopOpacity={0.75} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid stroke="#2A2A2A" strokeDasharray="3 3" vertical={false} />
+                  <CartesianGrid stroke="#2A2A2A" strokeDasharray="3 3" vertical={false} opacity={0.4} />
                   <XAxis
                     dataKey="name"
-                    stroke="#555555"
+                    stroke="#777777"
                     tick={{ fontSize: 11, fill: '#888888' }}
                     tickLine={false}
-                    axisLine={{ stroke: '#2A2A2A' }}
+                    axisLine={{ stroke: '#444444' }}
                   />
                   <YAxis
-                    stroke="#555555"
+                    stroke="#777777"
                     tick={{ fontSize: 11, fill: '#888888' }}
                     tickLine={false}
-                    axisLine={{ stroke: '#2A2A2A' }}
+                    axisLine={{ stroke: '#444444' }}
                     tickFormatter={(val: number) => {
                       if (val === 0) return '₹0';
                       if (val >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
@@ -1743,16 +1812,27 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   />
                   <RechartsTooltip
                     content={<CustomBillingTooltip />}
-                    cursor={{ fill: 'rgba(212, 175, 55, 0.08)' }}
+                    cursor={{ fill: 'rgba(212, 175, 55, 0.06)' }}
                   />
                   <Bar
-                    dataKey="billed"
+                    dataKey="invoiced"
                     fill="url(#billingGoldGradient)"
-                    radius={[8, 8, 2, 2]}
+                    radius={[6, 6, 2, 2]}
+                    barSize={24}
                     animationDuration={800}
-                    name="Invoiced Amount"
+                    name="Invoiced Revenue"
                   />
-                </BarChart>
+                  <Line
+                    type="monotone"
+                    dataKey="cleared"
+                    stroke="#10B981"
+                    strokeWidth={2.5}
+                    dot={{ fill: '#10B981', r: 3.5, strokeWidth: 1, stroke: '#FFFFFF' }}
+                    activeDot={{ r: 6, fill: '#10B981', stroke: '#34D399', strokeWidth: 2 }}
+                    animationDuration={900}
+                    name="Cleared (Paid)"
+                  />
+                </ComposedChart>
               </ResponsiveContainer>
             </div>
           </div>
@@ -1775,8 +1855,8 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 <p className="text-xs text-gray-400 mt-1">Click &quot;New Invoice&quot; to get started.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left whitespace-nowrap text-xs">
+              <div className="overflow-x-auto w-full">
+                <table className="w-full text-left whitespace-nowrap text-xs min-w-[850px]">
                   <thead>
                     <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
                       <th className="pb-3 px-4 font-semibold">Invoice No.</th>
@@ -2589,8 +2669,8 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </div>
             </div>
 
-            <div className="overflow-x-auto mt-4">
-              <table className="w-full text-left whitespace-nowrap text-xs">
+            <div className="overflow-x-auto w-full mt-4">
+              <table className="w-full text-left whitespace-nowrap text-xs min-w-[900px]">
                 <thead>
                   <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
                     <th className="py-3 px-4 font-semibold">Invoice No.</th>
@@ -2621,7 +2701,21 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                       const canonical = canonicalInvoiceStatus(inv.status);
                       const isGst = isInvoiceGST(inv);
                       const salesRep = getInvoiceSalesPerson(inv);
-                      const clientState = determineClientGSTRule(inv.client)?.stateName || inv.client?.state || inv.client?.billingState || inv.client?.stateName || '—';
+                      const matchedClient = externalClients.find(
+                        (c) =>
+                          (c.id && inv.clientId && c.id === inv.clientId) ||
+                          (c.companyName && inv.client?.name && c.companyName.trim().toLowerCase() === inv.client.name.trim().toLowerCase()) ||
+                          (c.name && inv.client?.name && c.name.trim().toLowerCase() === inv.client.name.trim().toLowerCase())
+                      );
+                      const resolvedClient = {
+                        ...matchedClient,
+                        ...inv.client,
+                        gstin: inv.client?.gstin || matchedClient?.gstin || matchedClient?.gstNumber || '',
+                        city: inv.client?.city || matchedClient?.city || '',
+                        address: inv.client?.address || matchedClient?.address || matchedClient?.fullAddress || '',
+                        state: inv.client?.state || matchedClient?.state || matchedClient?.billingState || ''
+                      };
+                      const clientState = determineClientGSTRule(resolvedClient)?.stateName || resolvedClient.state || '—';
                       return (
                         <tr key={inv.id} className="hover:bg-gray-50 dark:hover:bg-[#2A2A2A] transition-colors">
                           <td className="py-3 px-4 font-semibold">

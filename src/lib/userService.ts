@@ -12,51 +12,9 @@ import {
 import { COLLECTIONS } from '@/src/config/schema';
 import { formatIndianName, isZeroOrPositive } from '@/src/lib/projectUtils';
 
-/**
- * Universal Recursive Firestore Payload Sanitizer (Audit ING-01 / DAT-01)
- *
- * 1. Recursively removes any key whose value is strictly `undefined`.
- * 2. Strictly preserves numeric `0` (₹0 base pay, fees, commissions).
- * 3. Retains native `Date` objects, Firestore `Timestamp` instances, and arrays intact.
- */
-export function sanitizeFirestorePayload<T>(input: T): T {
-  if (input === null || input === undefined) {
-    return input;
-  }
+import { sanitizeFirestorePayload } from './firestoreSanitizer';
+export { sanitizeFirestorePayload };
 
-  // Preserve primitive types including numeric 0 and boolean false
-  if (typeof input !== 'object') {
-    return input;
-  }
-
-  // Preserve Date instances
-  if (input instanceof Date) {
-    return input;
-  }
-
-  // Preserve Firestore Timestamp instances or objects with toDate()
-  if ('toDate' in (input as any) && typeof (input as any).toDate === 'function') {
-    return input;
-  }
-
-  // Preserve Arrays
-  if (Array.isArray(input)) {
-    return input
-      .filter((item) => item !== undefined)
-      .map((item) => sanitizeFirestorePayload(item)) as unknown as T;
-  }
-
-  // Process plain objects
-  const sanitizedObj: Record<string, any> = {};
-  for (const [key, value] of Object.entries(input as Record<string, any>)) {
-    if (value === undefined) {
-      continue; // Strip out undefined values that trigger Firestore runtime errors
-    }
-    sanitizedObj[key] = sanitizeFirestorePayload(value);
-  }
-
-  return sanitizedObj as T;
-}
 
 /**
  * Safely converts an identifier or ID string (PAN, Aadhaar, Bank Acc, Phone, etc.)

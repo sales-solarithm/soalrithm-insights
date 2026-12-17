@@ -5,6 +5,11 @@
 
 :root {
   /* Brand Theme Variables */
+  --energy-orange:        #FF7A00;
+  --energy-orange-light:  #FF9E2C;
+  --energy-orange-dark:   #D95D00;
+  --energy-orange-deep:   #B84800;
+  --energy-glow:          rgba(255, 122, 0, 0.28);
   --gold-light: #F0C842;
   --gold:       #D4AF37;
   --gold-dark:  #A87A00;
@@ -302,46 +307,226 @@ table.pv-table tbody tr:nth-child(even) { background: #FDFBF7; }
    Ensures custom dark background classes (.bg-[#1E1E1E], .bg-[#141414], etc.)
    automatically invert to clean light surfaces under html:not(.dark) / html.light
    ========================================================================== */
-html:not(.dark) .bg-\[\#1E1E1E\],
-html:not(.dark) .bg-\[\#141414\],
-html:not(.dark) .bg-\[\#1F1F1F\],
+
+/* 1. Primary Card & Container Inversions (Dark Hex to Clean White) */
+html:not(.dark) .bg-\[\#0E0E0E\],
 html:not(.dark) .bg-\[\#121212\],
-html.light .bg-\[\#1E1E1E\],
+html:not(.dark) .bg-\[\#131313\],
+html:not(.dark) .bg-\[\#141414\],
+html:not(.dark) .bg-\[\#151515\],
+html:not(.dark) .bg-\[\#161616\],
+html:not(.dark) .bg-\[\#171717\],
+html:not(.dark) .bg-\[\#181818\],
+html:not(.dark) .bg-\[\#1A1A1A\],
+html:not(.dark) .bg-\[\#1C1C1C\],
+html:not(.dark) .bg-\[\#1E1E1E\],
+html:not(.dark) .bg-\[\#1e1e1e\],
+html:not(.dark) .bg-\[\#1F1F1F\],
+html:not(.dark) .bg-\[\#1f1f1f\],
+html:not(.dark) .bg-\[\#202020\],
+html:not(.dark) .bg-\[\#202024\],
+html:not(.dark) .bg-\[\#202025\],
+html:not(.dark) .bg-\[\#222222\],
+html:not(.dark) .bg-\[\#222225\],
+html:not(.dark) .bg-\[\#222226\],
+html:not(.dark) .bg-\[\#242424\],
+html:not(.dark) .bg-\[\#252525\],
+html:not(.dark) .bg-\[\#262626\],
+html:not(.dark) .bg-\[\#262629\],
+html:not(.dark) .bg-\[\#26262b\],
+html:not(.dark) .bg-\[\#161B22\],
+html.light .bg-\[\#0E0E0E\],
+html.light .bg-\[\#121212\],
+html.light .bg-\[\#131313\],
 html.light .bg-\[\#141414\],
+html.light .bg-\[\#151515\],
+html.light .bg-\[\#161616\],
+html.light .bg-\[\#171717\],
+html.light .bg-\[\#181818\],
+html.light .bg-\[\#1A1A1A\],
+html.light .bg-\[\#1C1C1C\],
+html.light .bg-\[\#1E1E1E\],
+html.light .bg-\[\#1e1e1e\],
 html.light .bg-\[\#1F1F1F\],
-html.light .bg-\[\#121212\] {
+html.light .bg-\[\#1f1f1f\],
+html.light .bg-\[\#202020\],
+html.light .bg-\[\#202024\],
+html.light .bg-\[\#202025\],
+html.light .bg-\[\#222222\],
+html.light .bg-\[\#222225\],
+html.light .bg-\[\#222226\],
+html.light .bg-\[\#242424\],
+html.light .bg-\[\#252525\],
+html.light .bg-\[\#262626\],
+html.light .bg-\[\#262629\],
+html.light .bg-\[\#26262b\],
+html.light .bg-\[\#161B22\] {
   background-color: #FFFFFF !important;
   color: #0F172A !important;
 }
 
-html:not(.dark) select.bg-\[\#1E1E1E\],
-html:not(.dark) input.bg-\[\#1E1E1E\],
-html.light select.bg-\[\#1E1E1E\],
-html.light input.bg-\[\#1E1E1E\] {
+/* 2. Inner Cards, Sub-Strips & Table Headers (Dark Hex to Slate Gray #F8FAFC) */
+html:not(.dark) .bg-\[\#282828\],
+html:not(.dark) .bg-\[\#2A2A2A\],
+html:not(.dark) .bg-\[\#2C2C2C\],
+html:not(.dark) .bg-\[\#2c2c30\],
+html:not(.dark) .bg-\[\#2c2c31\],
+html:not(.dark) .bg-\[\#2E2E2E\],
+html:not(.dark) .bg-\[\#2e2e2e\],
+html:not(.dark) .bg-\[\#2F2F2F\],
+html:not(.dark) .bg-\[\#303030\],
+html:not(.dark) .bg-\[\#333333\],
+html:not(.dark) .bg-\[\#383838\],
+html:not(.dark) .bg-\[\#3A3A3A\],
+html.light .bg-\[\#282828\],
+html.light .bg-\[\#2A2A2A\],
+html.light .bg-\[\#2C2C2C\],
+html.light .bg-\[\#2c2c30\],
+html.light .bg-\[\#2c2c31\],
+html.light .bg-\[\#2E2E2E\],
+html.light .bg-\[\#2e2e2e\],
+html.light .bg-\[\#2F2F2F\],
+html.light .bg-\[\#303030\],
+html.light .bg-\[\#333333\],
+html.light .bg-\[\#383838\],
+html.light .bg-\[\#3A3A3A\] {
   background-color: #F8FAFC !important;
   color: #0F172A !important;
-  border-color: #E2E8F0 !important;
 }
 
+/* 3. Border Inversions (Dark Hex to Slate Border #E2E8F0) */
+html:not(.dark) .border-\[\#222222\],
+html:not(.dark) .border-\[\#222226\],
+html:not(.dark) .border-\[\#242424\],
+html:not(.dark) .border-\[\#242429\],
+html:not(.dark) .border-\[\#252525\],
+html:not(.dark) .border-\[\#262626\],
+html:not(.dark) .border-\[\#262629\],
+html:not(.dark) .border-\[\#27272a\],
+html:not(.dark) .border-\[\#282828\],
+html:not(.dark) .border-\[\#2A2A2A\],
+html:not(.dark) .border-\[\#2a2a2f\],
+html:not(.dark) .border-\[\#2B2B2B\],
+html:not(.dark) .border-\[\#2b2b30\],
+html:not(.dark) .border-\[\#2C2C2C\],
+html:not(.dark) .border-\[\#2c2c30\],
+html:not(.dark) .border-\[\#2c2c32\],
+html:not(.dark) .border-\[\#2D2D2D\],
+html:not(.dark) .border-\[\#2E2E2E\],
+html:not(.dark) .border-\[\#2e2e33\],
+html:not(.dark) .border-\[\#2e2e35\],
+html:not(.dark) .border-\[\#30363D\],
+html:not(.dark) .border-\[\#333333\],
+html:not(.dark) .border-\[\#333338\],
+html:not(.dark) .border-\[\#33333a\],
+html:not(.dark) .border-\[\#383838\],
+html:not(.dark) .border-\[\#3A3A3A\],
+html:not(.dark) .border-\[\#404040\],
+html:not(.dark) .border-\[\#444444\],
 html:not(.dark) .border-neutral-700,
 html:not(.dark) .border-neutral-800,
+html:not(.dark) .border-gray-700,
+html:not(.dark) .border-gray-800,
+html.light .border-\[\#222222\],
+html.light .border-\[\#222226\],
+html.light .border-\[\#242424\],
+html.light .border-\[\#242429\],
+html.light .border-\[\#252525\],
+html.light .border-\[\#262626\],
+html.light .border-\[\#262629\],
+html.light .border-\[\#27272a\],
+html.light .border-\[\#282828\],
+html.light .border-\[\#2A2A2A\],
+html.light .border-\[\#2a2a2f\],
+html.light .border-\[\#2B2B2B\],
+html.light .border-\[\#2b2b30\],
+html.light .border-\[\#2C2C2C\],
+html.light .border-\[\#2c2c30\],
+html.light .border-\[\#2c2c32\],
+html.light .border-\[\#2D2D2D\],
+html.light .border-\[\#2E2E2E\],
+html.light .border-\[\#2e2e33\],
+html.light .border-\[\#2e2e35\],
+html.light .border-\[\#30363D\],
+html.light .border-\[\#333333\],
+html.light .border-\[\#333338\],
+html.light .border-\[\#33333a\],
+html.light .border-\[\#383838\],
+html.light .border-\[\#3A3A3A\],
+html.light .border-\[\#404040\],
+html.light .border-\[\#444444\],
 html.light .border-neutral-700,
-html.light .border-neutral-800 {
+html.light .border-neutral-800,
+html.light .border-gray-700,
+html.light .border-gray-800 {
   border-color: #E2E8F0 !important;
 }
 
+/* 4. Form Controls (Inputs, Selects & Textareas) */
+html:not(.dark) input:not([type="checkbox"]):not([type="radio"]):not(.pv-input),
+html:not(.dark) select:not(.pv-select),
+html:not(.dark) textarea:not(.pv-textarea),
+html.light input:not([type="checkbox"]):not([type="radio"]):not(.pv-input),
+html.light select:not(.pv-select),
+html.light textarea:not(.pv-textarea) {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+
+html:not(.dark) input::placeholder,
+html:not(.dark) textarea::placeholder,
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #94A3B8 !important;
+}
+
+/* 5. Text Contrast Enforcements for Light Surfaces */
+html:not(.dark) .text-white,
+html:not(.dark) .text-gray-100,
+html:not(.dark) .text-gray-200,
+html:not(.dark) .text-gray-300,
 html:not(.dark) .text-neutral-100,
 html:not(.dark) .text-neutral-200,
+html.light .text-white,
+html.light .text-gray-100,
+html.light .text-gray-200,
+html.light .text-gray-300,
 html.light .text-neutral-100,
 html.light .text-neutral-200 {
   color: #0F172A !important;
 }
 
+html:not(.dark) .text-gray-400,
+html:not(.dark) .text-gray-500,
 html:not(.dark) .text-neutral-400,
 html:not(.dark) .text-neutral-500,
+html.light .text-gray-400,
+html.light .text-gray-500,
 html.light .text-neutral-400,
 html.light .text-neutral-500 {
   color: #64748B !important;
+}
+
+/* Safeguard contrast for gold buttons and badge text */
+html:not(.dark) .bg-\[\#D4AF37\] .text-black,
+html:not(.dark) button.bg-\[\#D4AF37\],
+html:not(.dark) .bg-\[\#D4AF37\],
+html:not(.dark) .bg-emerald-500,
+html:not(.dark) .bg-red-500,
+html:not(.dark) .bg-blue-500,
+html.light .bg-\[\#D4AF37\] .text-black,
+html.light button.bg-\[\#D4AF37\],
+html.light .bg-\[\#D4AF37\],
+html.light .bg-emerald-500,
+html.light .bg-red-500,
+html.light .bg-blue-500 {
+  color: inherit;
+}
+
+html:not(.dark) .bg-\[\#D4AF37\] *,
+html.light .bg-\[\#D4AF37\] * {
+  color: #000000 !important;
 }
 
 /* ==========================================================================
@@ -418,5 +603,28 @@ html.light .text-neutral-500 {
   overflow: visible !important;
   text-overflow: clip !important;
 }
+
+/* ==========================================================================
+   Mobile & Responsive Table Scrolling Utilities
+   ========================================================================== */
+.responsive-table-container {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+}
+
+.responsive-table-container::-webkit-scrollbar {
+  height: 6px;
+}
+
+.responsive-table-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.responsive-table-container::-webkit-scrollbar-thumb {
+  background: rgba(150, 150, 150, 0.25);
+  border-radius: 9999px;
+}
+
 
 

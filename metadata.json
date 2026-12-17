@@ -1,6 +1,6 @@
 {
   "name": "Solarithm Universe",
-  "description": "Executive Project & Financial Management Console",
+  "description": "Solarithm Universe Enterprise Command Center",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

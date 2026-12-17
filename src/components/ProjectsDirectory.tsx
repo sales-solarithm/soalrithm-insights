@@ -313,7 +313,7 @@ export default function ProjectsDirectory({
     });
 
     // 2. Ensure executive owners are recognized and eligible as designers
-    const defaultOwners = ['Jay Shah (Owner)', 'Deep Davara (Owner)', 'Solarithm Owner (Owner)'];
+    const defaultOwners = ['Jay Shah', 'Deep Davara', 'Solarithm Owner'];
     defaultOwners.forEach(ownerName => {
       const alreadyExists = uniqueNames.some(name => areIndianNamesMatching(name, ownerName));
       if (!alreadyExists) {

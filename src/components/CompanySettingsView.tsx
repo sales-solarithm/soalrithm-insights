@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   CompanySettings,
+  CompanyBankSettings,
   useCompanySettings,
   defaultCompanySettings
 } from '@/src/lib/useCompanySettings';

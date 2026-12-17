@@ -21,19 +21,38 @@ import {
   Briefcase,
   ShieldCheck,
   UserCheck,
-  KeyRound
+  KeyRound,
+  Save
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { doc, deleteDoc, setDoc } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS } from '@/src/config/schema';
 import { submitPasswordResetRequest, logAuditEvent } from '@/src/lib/masterHub';
-import { formatIndianName, getFirstName, isZeroOrPositive, formatCurrency } from '@/src/lib/projectUtils';
+import { formatIndianName, getFirstName, isZeroOrPositive, formatCurrency, parseSafeDate, formatSafeDate } from '@/src/lib/projectUtils';
 import {
   provisionUserAndEmployee,
   deleteUserAndEmployeeRecord,
   sanitizeFirestorePayload
 } from '@/src/lib/userService';
+
+function formatSafeTableDate(val: any, fallback: string = '—'): string {
+  if (!val) return fallback;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === '[object Object]') return fallback;
+    if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(trimmed)) return trimmed;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const parts = trimmed.split('-');
+      if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    }
+  }
+  const parsed = parseSafeDate(val);
+  if (parsed && !isNaN(parsed.getTime())) {
+    return formatSafeDate(parsed, 'slash') || fallback;
+  }
+  return typeof val === 'string' && val !== '[object Object]' ? val : fallback;
+}
 
 export interface AdminEmployee {
   id: string;
@@ -207,8 +226,8 @@ export default function EmployeeDirectory({
       const bankName = u.bankName || u.bank || '';
       const accountNumber = safeIdString(u.accountNumber || u.accNo || u.bankAccountNo || '');
       const ifscCode = u.ifscCode || u.ifsc || '';
-      const dateOfJoining = u.dateOfJoining || u.doj || u.createdAt || '';
-      const dateOfBirth = u.dateOfBirth || u.dob || '';
+      const dateOfJoining = formatSafeTableDate(u.dateOfJoining || u.doj || u.createdAt, '—');
+      const dateOfBirth = formatSafeTableDate(u.dateOfBirth || u.dob, '');
       const pan = u.panCardNumber || u.pan || '';
       const panCardNumber = pan;
       const aadhaarCardNumber = safeIdString(u.aadhaarCardNumber || '');
@@ -701,7 +720,7 @@ export default function EmployeeDirectory({
 
       {/* Main Table */}
       <div className="bg-white dark:bg-[#1E1E1E] rounded-xl shadow-sm p-5 overflow-x-auto whitespace-nowrap border border-gray-200 dark:border-[#333333] transition-colors">
-        <table className="w-full text-left text-xs whitespace-nowrap">
+        <table className="w-full text-left text-xs whitespace-nowrap min-w-[950px]">
           <thead>
             <tr className="text-gray-500 dark:text-gray-400 uppercase text-[11px] border-b border-gray-200 dark:border-[#333333]">
               <th className="pb-3 px-3.5 font-semibold">Employee ID</th>
@@ -816,75 +835,415 @@ export default function EmployeeDirectory({
         </div>
       )}
 
-      {/* Edit/Add Modal */}
+      {/* Comprehensive Edit/Add Employee Modal (All 5 Sections) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl max-w-xl w-full p-6 shadow-2xl space-y-4">
-            <div className="flex justify-between items-center border-b border-gray-200 dark:border-[#333333] pb-3">
-              <h3 className="text-base font-bold text-gray-900 dark:text-white">
-                {editingEmployee ? `Edit ${editingEmployee.name}` : 'Add Employee'}
-              </h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-white">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl max-w-3xl w-full p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto transition-colors">
+            {/* Modal Header */}
+            <div className="flex justify-between items-center border-b border-gray-200 dark:border-[#333333] pb-3.5">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                    {editingEmployee ? `Edit ${formatIndianName(editingEmployee.name)}` : 'Add New Employee'}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Comprehensive HR records, department attribution, statutory IDs, and banking configurations.
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setIsModalOpen(false)} 
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEmployee} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
-                  />
+            <form onSubmit={handleSaveEmployee} className="space-y-5 text-xs">
+              {/* Section 1: Personal & Contact */}
+              <div className="space-y-3">
+                <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
+                  <Users className="w-4 h-4 text-[#D4AF37]" />
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                    1. Personal & Contact Information
+                  </h4>
                 </div>
-                <div>
-                  <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">Employee ID *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.empId}
-                    onChange={(e) => setFormData({ ...formData, empId: e.target.value })}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">Basic Pay (₹)</label>
-                  <input
-                    type="number"
-                    value={formData.basic}
-                    onChange={(e) => setFormData({ ...formData, basic: e.target.value === '' ? 0 : (isZeroOrPositive(e.target.value) ? Number(e.target.value) : 0) })}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono"
-                  />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  <div className="md:col-span-2">
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.name}
+                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      placeholder="e.g. Jay Shah"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Employee ID *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.empId}
+                      onChange={(e) => setFormData({ ...formData, empId: e.target.value.toUpperCase() })}
+                      placeholder="e.g. SOL-EMP-001"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Work Email
+                    </label>
+                    <input
+                      type="email"
+                      value={formData.email}
+                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                      placeholder="employee@solarithmdesign.com"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Personal Email
+                    </label>
+                    <input
+                      type="email"
+                      value={formData.personalEmailAddress}
+                      onChange={(e) => setFormData({ ...formData, personalEmailAddress: e.target.value })}
+                      placeholder="personal@gmail.com"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Mobile / Phone Number
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.mobile}
+                      onChange={(e) => setFormData({ ...formData, mobile: e.target.value, phone: e.target.value })}
+                      placeholder="+91 98765 43210"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      House Address
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formData.houseAddress}
+                      onChange={(e) => setFormData({ ...formData, houseAddress: e.target.value })}
+                      placeholder="Residential Address, City, State, PIN"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-[#333333]">
+              {/* Section 2: Role & Department */}
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
+                  <Briefcase className="w-4 h-4 text-[#D4AF37]" />
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                    2. Role & Organizational Department
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
+                  <div className="md:col-span-2">
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Designation
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.designation}
+                      onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
+                      placeholder="e.g. Senior Solar Design Engineer"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      System Role
+                    </label>
+                    <select
+                      value={formData.role}
+                      onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                    >
+                      <option value="employee">Employee</option>
+                      <option value="designer">Designer</option>
+                      <option value="sales">Sales</option>
+                      <option value="partner">Partner</option>
+                      <option value="owner">Owner</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Employment Status
+                    </label>
+                    <select
+                      value={formData.status}
+                      onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                    >
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                      <option value="on_leave">On Leave</option>
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-4">
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Department
+                    </label>
+                    <select
+                      value={formData.department}
+                      onChange={(e) => setFormData({ ...formData, department: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                    >
+                      {DEPARTMENT_PRESETS.map((dept) => (
+                        <option key={dept} value={dept}>
+                          {dept}
+                        </option>
+                      ))}
+                      <option value="custom">Other / Custom Department...</option>
+                    </select>
+
+                    {formData.department === 'custom' && (
+                      <input
+                        type="text"
+                        value={formData.customDepartment}
+                        onChange={(e) => setFormData({ ...formData, customDepartment: e.target.value })}
+                        placeholder="Enter custom department name"
+                        className="mt-2 w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: Important Dates */}
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
+                  <FileText className="w-4 h-4 text-[#D4AF37]" />
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                    3. Milestone Dates
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Date of Joining (DOJ)
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.dateOfJoining}
+                      onChange={(e) => setFormData({ ...formData, dateOfJoining: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Date of Birth (DOB)
+                    </label>
+                    <input
+                      type="date"
+                      value={formData.dateOfBirth}
+                      onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 4: Compensation & Banking */}
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
+                  <Banknote className="w-4 h-4 text-[#D4AF37]" />
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                    4. Payroll & Banking Information
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Monthly Basic Pay (₹) *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.basic}
+                      onChange={(e) => setFormData({ ...formData, basic: e.target.value === '' ? 0 : Number(e.target.value) })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono font-bold focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Bank Name
+                    </label>
+                    <select
+                      value={formData.bankName}
+                      onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37] cursor-pointer"
+                    >
+                      {BANK_PRESETS.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                      <option value="custom">Other / Custom Bank...</option>
+                    </select>
+                    {formData.bankName === 'custom' && (
+                      <input
+                        type="text"
+                        value={formData.customBankName}
+                        onChange={(e) => setFormData({ ...formData, customBankName: e.target.value })}
+                        placeholder="Enter bank name"
+                        className="mt-2 w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Bank Account Number
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.accountNumber}
+                      onChange={(e) => setFormData({ ...formData, accountNumber: e.target.value.trim() })}
+                      placeholder="e.g. 50100456789123"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      IFSC Code (Strict Uppercase)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={11}
+                      value={formData.ifscCode}
+                      onChange={(e) => setFormData({ ...formData, ifscCode: e.target.value.toUpperCase().trim() })}
+                      placeholder="HDFC0001234"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 5: Statutory & Tax Identification */}
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
+                  <CreditCard className="w-4 h-4 text-[#D4AF37]" />
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                    5. Tax & Identity Identifiers
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      PAN Card Number (10 Chars)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={10}
+                      value={formData.panCardNumber}
+                      onChange={(e) => setFormData({ ...formData, panCardNumber: e.target.value.toUpperCase().trim(), pan: e.target.value.toUpperCase().trim() })}
+                      placeholder="ABCDE1234F"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      Aadhaar Card Number (12 Digits)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={formData.aadhaarCardNumber}
+                      onChange={(e) => setFormData({ ...formData, aadhaarCardNumber: e.target.value.replace(/\D/g, '').slice(0, 12) })}
+                      placeholder="123456789012"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      UAN (Universal Account No.)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.uan}
+                      onChange={(e) => setFormData({ ...formData, uan: e.target.value.trim() })}
+                      placeholder="100123456789"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      PF Number
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.pfNo}
+                      onChange={(e) => setFormData({ ...formData, pfNo: e.target.value.trim().toUpperCase() })}
+                      placeholder="MH/BAN/0012345/000/0000123"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono uppercase focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                      ESIC Number
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.esicNo}
+                      onChange={(e) => setFormData({ ...formData, esicNo: e.target.value.trim() })}
+                      placeholder="1234567890"
+                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex justify-end gap-2.5 pt-4 border-t border-gray-200 dark:border-[#333333]">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2A2A2A]"
+                  disabled={isSaving}
+                  className="px-4 py-2 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2A2A2A] font-semibold transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="px-5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#e5be42] text-black font-bold shadow-sm"
+                  className="px-5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#e5be42] text-black font-bold flex items-center space-x-1.5 shadow-md shadow-[#D4AF37]/20 transition-all cursor-pointer"
                 >
-                  {isSaving ? 'Saving...' : 'Save Employee'}
+                  <Save className="w-4 h-4" />
+                  <span>{isSaving ? 'Saving Record...' : (editingEmployee ? 'Update Employee' : 'Create Employee')}</span>
                 </button>
               </div>
             </form>
