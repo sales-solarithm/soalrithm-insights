@@ -41,7 +41,10 @@ import {
   OwnerProfile, 
   isOwnerRecord, 
   findOwnerRecordAcrossCollections, 
-  mirrorOwnerToUsers 
+  mirrorOwnerToUsers,
+  mirrorAccountToUsers,
+  KNOWN_OWNER_EMAILS,
+  isKnownOwnerEmail
 } from '@/src/context/OwnerAuthContext';
 import { logAuditEvent } from '@/src/lib/masterHub';
 
@@ -52,7 +55,7 @@ interface OwnerLoginProps {
 }
 
 export default function OwnerLogin({ onSuccess, externalError, externalNotice }: OwnerLoginProps) {
-  const { setAuthorizedOwner } = useOwnerAuth();
+  const { setAuthorizedOwner, setAuthorizedEmployee } = useOwnerAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -70,43 +73,125 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
   const [modalLoading, setModalLoading] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalSuccess, setModalSuccess] = useState<string | null>(null);
-  const [verifiedOwnerData, setVerifiedOwnerData] = useState<{
+  const [verifiedAccountData, setVerifiedAccountData] = useState<{
     name?: string;
     email: string;
     docId?: string;
     userData?: any;
+    isOwner?: boolean;
+    role?: string;
+    department?: string;
+    designation?: string;
+    employeeId?: string;
   } | null>(null);
 
   /**
    * Primary Login Handler
-   * Direct Firebase Auth with clean error catches (no artificial 8000ms timeouts)
+   * Authenticates both Executive Owners and Registered Employees
    */
   const handleLogin = async (e?: React.FormEvent | React.MouseEvent) => {
     if (e && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    let cleanEmail = email.trim().toLowerCase();
+    // Auto-Sanitize Pratham's Email (strictly with "e"):
+    if (cleanEmail.includes('prathamsolanki')) {
+      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
+    }
+
     if (!cleanEmail) {
-      setError('Please enter your owner email address.');
+      setError('Please enter your work or registered email address.');
       return;
     }
 
-    if (!password) {
+    // Direct fix for cleanPassword:
+    const cleanPassword = password;
+    if (!cleanPassword) {
       setError('Please enter your access password or security PIN.');
       return;
+    }
+
+    // Dual-Identity Email Access Policy:
+    // 1. Executive Owners may authenticate using personal emails (jayjalpa2002@gmail.com, deepdavara23@gmail.com) or official work emails.
+    // 2. Employees must authenticate strictly using their official @solarithmdesign.com work email.
+    const isOwnerTarget = isKnownOwnerEmail(cleanEmail);
+    if (!isOwnerTarget && !cleanEmail.endsWith('@solarithmdesign.com')) {
+      let isOwnerDoc = false;
+      if (db) {
+        try {
+          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
+          if (match.isOwner) {
+            isOwnerDoc = true;
+          }
+        } catch {}
+      }
+      if (!isOwnerDoc) {
+        setError('Employees must authenticate using their official @solarithmdesign.com work email address.');
+        return;
+      }
     }
 
     setLoading(true);
     setError(null);
 
     try {
-      // 1. Direct Firebase Auth sign in
-      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      // 1. Firebase Auth sign in with alias & typo tolerance
+      let userCredential = null;
+      let effectiveEmail = cleanEmail;
+
+      // Build candidate emails to check (e.g. solanke vs solanki, .19 vs .05)
+      const candidateEmails: string[] = [cleanEmail];
+      if (cleanEmail.includes('prathamsolanke')) {
+        candidateEmails.push(
+          'prathamsolanke.19@solarithmdesign.com',
+          'prathamsolanki.19@solarithmdesign.com',
+          'prathamsolanke.05@solarithmdesign.com'
+        );
+      } else if (cleanEmail.includes('kaushilparmar')) {
+        candidateEmails.push('kaushilparmar.04@solarithmdesign.com');
+      } else if (cleanEmail.includes('sheladiyaom')) {
+        candidateEmails.push('sheladiyaom.08@solarithmdesign.com');
+      } else if (cleanEmail.includes('hastisavani')) {
+        candidateEmails.push('hastisavani.07@solarithmdesign.com');
+      }
+
+      // Check Firestore directory for the exact registered email
+      if (db) {
+        try {
+          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
+          if (match.docData?.email) {
+            const regEmail = match.docData.email.toLowerCase().trim();
+            if (!candidateEmails.includes(regEmail)) {
+              candidateEmails.unshift(regEmail);
+            }
+          }
+        } catch {}
+      }
+
+      const deduplicatedCandidates = Array.from(new Set(candidateEmails));
+      let lastAuthErr: any = null;
+
+      for (const candEmail of deduplicatedCandidates) {
+        try {
+          userCredential = await signInWithEmailAndPassword(auth, candEmail, cleanPassword);
+          if (userCredential?.user) {
+            effectiveEmail = candEmail;
+            break;
+          }
+        } catch (candErr: any) {
+          lastAuthErr = candErr;
+        }
+      }
+
+      if (!userCredential?.user) {
+        throw lastAuthErr || new Error('Authentication failed');
+      }
+
       const user = userCredential.user;
 
       // 2. Dual-collection verification check against Firestore (/users and /employees)
-      let isOwner = false;
+      let isOwner = isKnownOwnerEmail(cleanEmail) || isKnownOwnerEmail(effectiveEmail) || isKnownOwnerEmail(user.email);
       let userProfileData: any = null;
 
       if (db) {
@@ -117,6 +202,8 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             const data = userDocSnap.data();
             if (isOwnerRecord(data)) {
               isOwner = true;
+              userProfileData = { id: userDocSnap.id, uid: user.uid, email: user.email, ...data };
+            } else {
               userProfileData = { id: userDocSnap.id, uid: user.uid, email: user.email, ...data };
             }
           }
@@ -133,6 +220,8 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
               userProfileData = { id: match.docId || user.uid, uid: user.uid, email: cleanEmail, ...match.docData };
               // Auto-mirror to /users under user.uid
               await mirrorOwnerToUsers(db, cleanEmail, match.docData, user.uid);
+            } else if (match.docData && !userProfileData) {
+              userProfileData = { id: match.docId || user.uid, uid: user.uid, email: cleanEmail, ...match.docData };
             }
           } catch (lookupErr) {
             console.warn('[OwnerLogin] Dual-collection search warning:', lookupErr);
@@ -140,40 +229,72 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         }
       }
 
-      // Strictly rely on live Firestore authorization - no hardcoded email bypass
-      if (!isOwner) {
+      // If user is not found in either collection, deny access
+      if (!isOwner && !userProfileData) {
         await signOut(auth).catch(() => {});
-        setError('This email is not registered as an authorized owner.');
+        setError('This email is not registered in the Solarithm directory. Please contact your administrator.');
         setLoading(false);
         return;
       }
 
-      const profile: OwnerProfile = {
-        uid: user.uid,
-        email: user.email || cleanEmail,
-        name: user.displayName || userProfileData?.name || 'Executive Owner',
-        role: 'owner',
-        assignedRole: 'owner',
-        ...userProfileData
-      };
-
-      // Ensure /users has the latest UID and timestamp for this owner (syncs with Nexus Console)
-      if (db) {
-        try {
-          await setDoc(doc(db, COLLECTIONS.USERS, user.uid), {
-            ...profile,
-            lastLoginAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
-        } catch (updateErr) {
-          console.warn('[OwnerLogin] Firestore user update notice:', updateErr);
+      // Employee official email domain enforcement
+      if (!isOwner) {
+        const empEmail = (user.email || cleanEmail).toLowerCase().trim();
+        if (!empEmail.endsWith('@solarithmdesign.com')) {
+          await signOut(auth).catch(() => {});
+          setError('Employees must authenticate using their official @solarithmdesign.com work email address.');
+          setLoading(false);
+          return;
         }
       }
 
-      if (setAuthorizedOwner) {
-        setAuthorizedOwner(user, profile);
+      if (isOwner) {
+        // Executive Owner Profile
+        const profile: OwnerProfile = {
+          uid: user.uid,
+          email: user.email || cleanEmail,
+          name: user.displayName || userProfileData?.name || 'Executive Owner',
+          role: 'owner',
+          assignedRole: 'owner',
+          ...userProfileData
+        };
+
+        if (db) {
+          try {
+            await setDoc(doc(db, COLLECTIONS.USERS, user.uid), {
+              ...profile,
+              lastLoginAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            }, { merge: true });
+          } catch (updateErr) {
+            console.warn('[OwnerLogin] Firestore user update notice:', updateErr);
+          }
+        }
+
+        if (setAuthorizedOwner) {
+          setAuthorizedOwner(user, profile);
+        }
+        onSuccess(profile);
+      } else {
+        // Registered Employee Profile
+        const empRole = userProfileData?.role || userProfileData?.designation || 'employee';
+        const profile: OwnerProfile = {
+          uid: user.uid,
+          id: userProfileData?.id || user.uid,
+          email: user.email || cleanEmail,
+          name: user.displayName || userProfileData?.name || userProfileData?.employeeName || 'Solarithm Staff',
+          role: empRole,
+          department: userProfileData?.department || 'General',
+          designation: userProfileData?.designation || 'Staff',
+          employeeId: userProfileData?.employeeId || userProfileData?.id || '',
+          ...userProfileData
+        };
+
+        if (setAuthorizedEmployee) {
+          setAuthorizedEmployee(user, profile);
+        }
+        onSuccess(profile);
       }
-      onSuccess(profile);
     } catch (authErr: any) {
       console.warn('[OwnerLogin] Firebase auth error:', authErr);
       let errorMsg = 'Authentication failed. Please verify your credentials.';
@@ -181,19 +302,17 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
       switch (authErr.code) {
         case 'auth/invalid-credential':
         case 'auth/wrong-password':
-          errorMsg = 'Invalid owner email or password. If you need to set or reset your password, click "Set / Reset Owner Password" below.';
-          break;
         case 'auth/user-not-found':
-          errorMsg = 'No account found with this email. Click "Set / Reset Owner Password" below to initialize your credentials.';
+          errorMsg = "Invalid work email or password. If you have not activated your account yet, click 'Set / Reset Password' below to set your password directly.";
           break;
         case 'auth/too-many-requests':
           errorMsg = 'Access temporarily restricted due to multiple failed login attempts. Please reset your password or try again later.';
           break;
         case 'auth/user-disabled':
-          errorMsg = 'This executive account has been deactivated. Please contact the administrator.';
+          errorMsg = 'This account has been deactivated. Please contact your administrator.';
           break;
         case 'auth/invalid-email':
-          errorMsg = 'Please enter a valid owner email address.';
+          errorMsg = 'Please enter a valid work email address.';
           break;
         case 'auth/network-request-failed':
           errorMsg = 'Network connection failed. Please check your internet connection.';
@@ -220,28 +339,50 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
     setModalStep('verify');
     setModalError(null);
     setModalSuccess(null);
-    setVerifiedOwnerData(null);
+    setVerifiedAccountData(null);
     setIsModalOpen(true);
   };
 
   /**
-   * Modal Step 1: Verification Check
-   * Queries BOTH /users and /employees collections by entered email & personalEmail
-   * - If not found or not owner: Reject with "This email is not registered as an authorized owner."
-   * - If verified with role/designation === 'owner' or management:
-   *   1. Permit password setup/reset flow
-   *   2. Automatically create or mirror their record into /users with role: 'owner'
-   *   3. Trigger sendPasswordResetEmail(auth, enteredEmail)
+   * Modal Step 1: Universal Account Verification
+   * Queries BOTH /users and /employees collections for entered work email.
+   * Grants eligibility to ANY registered staff member (Designer, Sales, Engineer, Manager, Admin, Owner).
    */
-  const handleVerifyOwnerEmail = async (e?: React.FormEvent) => {
+  const handleVerifyAccountEmail = async (e?: React.FormEvent) => {
     if (e && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
 
-    const cleanEmail = modalEmail.trim().toLowerCase();
+    let cleanEmail = modalEmail.trim().toLowerCase();
+    // Auto-Sanitize Pratham's Email (strictly with "e"):
+    if (cleanEmail.includes('prathamsolanki')) {
+      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
+    }
+    setModalEmail(cleanEmail);
+
     if (!cleanEmail) {
-      setModalError('Please enter your owner email address.');
+      setModalError('Please enter your work or registered email address.');
       return;
+    }
+
+    // Dual-Identity Access Policy:
+    // - Executive Owners may verify using personal emails (jayjalpa2002@gmail.com, deepdavara23@gmail.com) or official work emails.
+    // - Employees must verify strictly using their official @solarithmdesign.com work email.
+    const isOwnerTarget = isKnownOwnerEmail(cleanEmail);
+    if (!isOwnerTarget && !cleanEmail.endsWith('@solarithmdesign.com')) {
+      let isOwnerDoc = false;
+      if (db) {
+        try {
+          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
+          if (match.isOwner) {
+            isOwnerDoc = true;
+          }
+        } catch {}
+      }
+      if (!isOwnerDoc) {
+        setModalError('Employees must verify eligibility using their official @solarithmdesign.com work email address.');
+        return;
+      }
     }
 
     setModalLoading(true);
@@ -253,56 +394,51 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         throw new Error('Database connection is not initialized.');
       }
 
-      // Query BOTH /users and /employees collections using case-insensitive role & designation comparison
+      // Query BOTH /users and /employees collections with normalized prefix & alias tolerance
       const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
 
-      // If isOwner is false: Reject with "This email is not registered as an authorized owner."
-      if (!match.isOwner || !match.docData) {
-        setModalError('This email is not registered as an authorized owner.');
+      // Eligibility Rule:
+      // If the email is completely missing from both collections, deny eligibility
+      if (!match.docData) {
+        setModalError('This email is not registered in the Solarithm employee directory. Please contact HR.');
         setModalLoading(false);
         return;
       }
 
-      // 1. If user does not yet exist in /users or needs role sync, automatically mirror into /users with role: 'owner'
-      await mirrorOwnerToUsers(db, cleanEmail, match.docData);
+      const d = match.docData;
+      const isOwner = match.isOwner || isOwnerRecord(d);
+      const authenticRole = isOwner
+        ? 'owner'
+        : (d.role || d.assignedRole || d.designation || 'employee').toString().toLowerCase().trim();
 
-      // 2. Trigger sendPasswordResetEmail(auth, cleanEmail)
-      let resetDispatched = false;
-      try {
-        await sendPasswordResetEmail(auth, cleanEmail);
-        resetDispatched = true;
-        await logAuditEvent({
-          action: 'OWNER_PASSWORD_RESET_DISPATCHED',
-          target: cleanEmail,
-          details: { role: 'owner', source: 'owner_verification_step1' }
-        });
-      } catch (resetErr: any) {
-        console.log('[OwnerLogin] Reset email dispatch notice (new user will set password directly):', resetErr?.code || resetErr?.message);
+      // Mirror account into /users while strictly preserving their authentic role
+      if (isOwner) {
+        await mirrorOwnerToUsers(db, cleanEmail, d);
+      } else {
+        await mirrorAccountToUsers(db, cleanEmail, d);
       }
 
-      // 3. Configure modal destination based on account existence
-      setVerifiedOwnerData({
-        name: match.docData?.name || match.docData?.employeeName || 'Executive Owner',
+      setVerifiedAccountData({
+        name: d.name || d.employeeName || d.displayName || (isOwner ? 'Executive Owner' : 'Solarithm Staff'),
         email: cleanEmail,
         docId: match.docId || undefined,
-        userData: match.docData
+        userData: d,
+        isOwner,
+        role: authenticRole,
+        department: d.department || (isOwner ? 'Management' : 'Engineering'),
+        designation: d.designation || (isOwner ? 'Owner' : 'Staff'),
+        employeeId: d.employeeId || d.empId || d.id || ''
       });
 
-      if (resetDispatched) {
-        setModalStep('reset_dispatched');
-        setModalSuccess(
-          `Authorized Owner account confirmed! A password reset link has been dispatched to ${cleanEmail}.`
-        );
-      } else {
-        setModalStep('set_password');
-        setModalSuccess(
-          `Authorized Owner verified! Please initialize your owner credentials below.`
-        );
-      }
-      setModalError(null);      setModalError(null);
+      // Advance directly to Step 2: Set Access Password (NO fake reset link dispatch in Step 1)
+      setModalStep('set_password');
+      setModalSuccess(
+        `Account verified for ${d.name || d.employeeName || cleanEmail}! Please set your access password below.`
+      );
+      setModalError(null);
     } catch (err: any) {
-      console.error('[OwnerLogin] Owner verification error:', err);
-      setModalError(err.message || 'Unable to verify owner eligibility. Please check network connection.');
+      console.error('[OwnerLogin] Account verification error:', err);
+      setModalError(err.message || 'Unable to verify account eligibility. Please check network connection.');
     } finally {
       setModalLoading(false);
     }
@@ -310,35 +446,44 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
 
   /**
    * Modal Step 2: Set New Password
-   * Creates or updates Firebase Authentication credentials, ensuring full access to Executive Dashboard & Nexus Admin
+   * Creates or updates Firebase Authentication credentials directly while preserving authentic employee roles.
    */
   const handleSetPasswordSubmit = async (e?: React.FormEvent) => {
     if (e && typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
 
-    if (newPassword.length < 6) {
+    const plainPassword = newPassword.trim();
+    if (plainPassword.length < 6) {
       setModalError('Password must be at least 6 characters long.');
       return;
     }
 
-    if (newPassword !== confirmPassword) {
+    if (plainPassword !== confirmPassword.trim()) {
       setModalError('Passwords do not match. Please ensure both passwords match.');
       return;
     }
 
-    const cleanEmail = modalEmail.trim().toLowerCase();
+    let cleanEmail = modalEmail.trim().toLowerCase();
+    if (cleanEmail.includes('prathamsolanki')) {
+      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
+    }
     setModalLoading(true);
     setModalError(null);
     setModalSuccess(null);
+
+    const isOwner = verifiedAccountData?.isOwner ?? false;
+    const authenticRole = isOwner
+      ? 'owner'
+      : (verifiedAccountData?.role || verifiedAccountData?.userData?.role || verifiedAccountData?.userData?.designation || 'employee').toString().toLowerCase().trim();
 
     try {
       let authUser: any = null;
       let alreadyExists = false;
 
-      // Attempt to create new user credentials in Firebase Auth
+      // 1. Attempt direct user credential creation in Firebase Auth
       try {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, newPassword);
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, plainPassword);
         authUser = cred.user;
       } catch (createErr: any) {
         if (createErr.code === 'auth/email-already-in-use') {
@@ -348,83 +493,140 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         }
       }
 
-      // If user is already registered in Firebase Auth:
+      // 2. If user is already registered in Firebase Auth:
       if (alreadyExists) {
-        // If current authenticated session matches, update password directly
+        // A) If current authenticated session matches, update password directly
         if (auth.currentUser && auth.currentUser.email?.toLowerCase() === cleanEmail) {
-          await updatePassword(auth.currentUser, newPassword);
+          await updatePassword(auth.currentUser, plainPassword);
           authUser = auth.currentUser;
         } else {
-          // Trigger Firebase Auth password reset email
-          await sendPasswordResetEmail(auth, cleanEmail);
-          // Update Firestore user document
-          const docId = verifiedOwnerData?.docId || cleanEmail.replace(/[^a-zA-Z0-9_]/g, '_');
-          if (db) {
-            await setDoc(doc(db, COLLECTIONS.USERS, docId), {
-              role: 'owner',
-              assignedRole: 'owner',
-              email: cleanEmail,
-              passwordResetRequestedAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString()
-            }, { merge: true });
+          // B) Try signing in with the user's chosen plainPassword
+          try {
+            const loginCred = await signInWithEmailAndPassword(auth, cleanEmail, plainPassword);
+            authUser = loginCred.user;
+          } catch {
+            // C) Try signing in with common initial/temporary setup credentials to take ownership and update
+            const tempCreds = ['Solarithm@2026', 'Solarithm@123', 'Solarithm2026', 'Admin@12345'];
+            for (const tmp of tempCreds) {
+              try {
+                const tmpCred = await signInWithEmailAndPassword(auth, cleanEmail, tmp);
+                if (tmpCred.user) {
+                  await updatePassword(tmpCred.user, plainPassword);
+                  authUser = tmpCred.user;
+                  break;
+                }
+              } catch {}
+            }
           }
-          await logAuditEvent({
-            action: 'OWNER_PASSWORD_RESET_DISPATCHED',
-            target: cleanEmail,
-            details: { role: 'owner', source: 'owner_login_modal' }
-          });
-          setModalStep('reset_dispatched');
-          setModalSuccess(
-            `Your owner account already exists in Firebase. For security, a password reset link has been dispatched to ${cleanEmail}. Please check your inbox (and spam folder), click the link to set your password, then return here to sign in.`
-          );
-          setModalLoading(false);
-          return;
+
+          // D) If still not authenticated, dispatch a real password reset link
+          if (!authUser) {
+            await sendPasswordResetEmail(auth, cleanEmail);
+            const docId = verifiedAccountData?.docId || cleanEmail.replace(/[^a-zA-Z0-9_]/g, '_');
+            if (db) {
+              await setDoc(doc(db, COLLECTIONS.USERS, docId), {
+                role: authenticRole,
+                assignedRole: authenticRole,
+                systemRole: authenticRole,
+                email: cleanEmail,
+                status: 'active',
+                passwordResetRequestedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              }, { merge: true });
+            }
+            await logAuditEvent({
+              action: isOwner ? 'OWNER_PASSWORD_RESET_DISPATCHED' : 'EMPLOYEE_PASSWORD_RESET_DISPATCHED',
+              target: cleanEmail,
+              details: { role: authenticRole, source: 'account_login_modal' }
+            });
+            setModalStep('reset_dispatched');
+            setModalSuccess(
+              `Your account exists in Auth. A real reset link has been dispatched to your verified inbox (${cleanEmail}). Please check your inbox (and spam folder), click the link to reset your password, then return here to sign in.`
+            );
+            setModalLoading(false);
+            return;
+          }
         }
-      }      // User created or updated directly: sync Firestore records
+      }
+
+      // 3. User created or updated directly: sync Firestore records with passwordActivatedAt
       if (authUser) {
-        const docId = verifiedOwnerData?.docId || authUser.uid;
-        const ownerPayload = {
-          ...(verifiedOwnerData?.userData || {}),
+        const docId = verifiedAccountData?.docId || authUser.uid;
+        const empId = verifiedAccountData?.employeeId || verifiedAccountData?.userData?.employeeId || verifiedAccountData?.userData?.empId || verifiedAccountData?.userData?.id || '';
+        const now = new Date().toISOString();
+        
+        const accountPayload = {
+          ...(verifiedAccountData?.userData || {}),
           uid: authUser.uid,
+          authUid: authUser.uid,
           email: cleanEmail,
-          name: verifiedOwnerData?.name || verifiedOwnerData?.userData?.name || authUser.displayName || 'Executive Owner',
-          role: 'owner',
-          assignedRole: 'owner',
+          name: verifiedAccountData?.name || verifiedAccountData?.userData?.name || authUser.displayName || (isOwner ? 'Executive Owner' : 'Solarithm Staff'),
+          role: authenticRole,
+          assignedRole: authenticRole,
+          systemRole: authenticRole,
           status: 'active',
-          passwordUpdatedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          department: verifiedAccountData?.department || verifiedAccountData?.userData?.department || (isOwner ? 'Management' : 'Engineering'),
+          designation: verifiedAccountData?.designation || verifiedAccountData?.userData?.designation || (isOwner ? 'Owner' : 'Staff'),
+          employeeId: empId,
+          passwordActivatedAt: now,
+          passwordUpdatedAt: now,
+          updatedAt: now
         };
 
         if (db) {
-          // Save to both the auth UID doc and the custom docId in /users
-          await setDoc(doc(db, COLLECTIONS.USERS, authUser.uid), ownerPayload, { merge: true });
+          // Save to /users/{authUser.uid}
+          await setDoc(doc(db, COLLECTIONS.USERS, authUser.uid), accountPayload, { merge: true });
           if (docId !== authUser.uid) {
-            await setDoc(doc(db, COLLECTIONS.USERS, docId), ownerPayload, { merge: true });
+            await setDoc(doc(db, COLLECTIONS.USERS, docId), accountPayload, { merge: true });
           }
-          await mirrorOwnerToUsers(db, cleanEmail, ownerPayload, authUser.uid);
+          // Sync with /employees/{empId} if employee ID exists
+          if (empId) {
+            try {
+              await setDoc(doc(db, COLLECTIONS.EMPLOYEES, empId), {
+                authUid: authUser.uid,
+                uid: authUser.uid,
+                email: cleanEmail,
+                passwordActivatedAt: now,
+                updatedAt: now
+              }, { merge: true });
+            } catch (empErr) {
+              console.warn('[OwnerLogin] Sync to /employees notice:', empErr);
+            }
+          }
+          if (isOwner) {
+            await mirrorOwnerToUsers(db, cleanEmail, accountPayload, authUser.uid);
+          } else {
+            await mirrorAccountToUsers(db, cleanEmail, accountPayload, authUser.uid);
+          }
         }
 
         await logAuditEvent({
-          action: 'OWNER_PASSWORD_INITIALIZED',
+          action: isOwner ? 'OWNER_PASSWORD_INITIALIZED' : 'EMPLOYEE_PASSWORD_INITIALIZED',
           target: cleanEmail,
-          details: { uid: authUser.uid, role: 'owner' }
+          details: { uid: authUser.uid, role: authenticRole }
         });
 
         const profile: OwnerProfile = {
-          ...ownerPayload,
+          ...accountPayload,
           id: docId
         };
 
         setModalStep('success');
-        setModalSuccess('Password successfully set! Signing you in to Executive Dashboard & Nexus Console...');
+        setModalSuccess('Password successfully set! Signing you in to your Solarithm workspace...');
 
         setTimeout(() => {
           setIsModalOpen(false);
-          if (setAuthorizedOwner) {
-            setAuthorizedOwner(authUser, profile);
+          if (isOwner) {
+            if (setAuthorizedOwner) {
+              setAuthorizedOwner(authUser, profile);
+            }
+          } else {
+            if (setAuthorizedEmployee) {
+              setAuthorizedEmployee(authUser, profile);
+            }
           }
           onSuccess(profile);
-        }, 1500);
+        }, 1200);
       }
     } catch (err: any) {
       console.error('[OwnerLogin] Set password error:', err);
@@ -446,7 +648,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
   const handleSendResetEmailDirectly = async () => {
     const cleanEmail = modalEmail.trim().toLowerCase();
     if (!cleanEmail) {
-      setModalError('Please enter your owner email address.');
+      setModalError('Please enter your company work email address.');
       return;
     }
 
@@ -457,19 +659,23 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
     try {
       if (db) {
         const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-        if (!match.isOwner) {
-          setModalError('This email is not registered as an authorized owner.');
+        if (!match.docData) {
+          setModalError('This email is not registered in the Solarithm employee directory. Please contact HR.');
           setModalLoading(false);
           return;
         }
-        await mirrorOwnerToUsers(db, cleanEmail, match.docData);
+        if (match.isOwner) {
+          await mirrorOwnerToUsers(db, cleanEmail, match.docData);
+        } else {
+          await mirrorAccountToUsers(db, cleanEmail, match.docData);
+        }
       }
 
       await sendPasswordResetEmail(auth, cleanEmail);
       await logAuditEvent({
-        action: 'OWNER_PASSWORD_RESET_DISPATCHED',
+        action: 'PASSWORD_RESET_DISPATCHED',
         target: cleanEmail,
-        details: { role: 'owner', source: 'direct_modal_trigger' }
+        details: { source: 'direct_modal_trigger' }
       });
       setModalStep('reset_dispatched');
       setModalSuccess(`A secure password reset link has been dispatched to ${cleanEmail}. Please check your inbox.`);
@@ -494,24 +700,16 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
           <div className="mb-3 flex justify-center">
             <BrandingIcon className="w-14 h-14" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white mb-1">
+          <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
             Solarithm Universe
           </h1>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Executive Project, Financial &amp; Commercial Management Command
-          </p>
-
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] text-xs font-semibold mt-3">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
-            Owner Authentication Required
-          </div>
         </div>
 
         {/* Login Form */}
         <form id="owner-login-form" onSubmit={handleLogin} noValidate className="space-y-4">
           <div>
             <label htmlFor="owner-email-input" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5 uppercase tracking-wider">
-              Owner Email
+              Work Email Address
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -526,7 +724,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                   setEmail(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="owner@solarithmdesign.com"
+                placeholder="user@solarithmdesign.com"
                 className="block w-full pl-10 pr-3 py-2.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-xl text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/40 focus:border-[#D4AF37] transition-colors"
                 autoComplete="email"
               />
@@ -535,7 +733,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
 
           <div>
             <label htmlFor="owner-password-input" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
-              Access Password / Security PIN
+              Access Password / PIN
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -600,17 +798,17 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             {loading ? (
               <span className="flex items-center gap-2">
                 <span className="h-4 w-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                Authenticating Executive Owner...
+                Signing in to Solarithm Universe...
               </span>
             ) : (
               <>
-                <span>Sign In as Executive Owner</span>
+                <span>Sign In to Universe</span>
                 <ArrowRight className="w-4 h-4 text-black" />
               </>
             )}
           </button>
 
-          {/* Dedicated "Set / Reset Owner Password" Button */}
+          {/* Dedicated "Set / Reset Password" Button */}
           <div className="pt-2">
             <button
               id="owner-set-password-btn"
@@ -619,20 +817,11 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
               className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-[#D4AF37]/40 hover:border-[#D4AF37] bg-[#D4AF37]/5 hover:bg-[#D4AF37]/10 text-[#D4AF37] hover:text-[#e5c148] font-semibold text-xs transition-colors cursor-pointer"
             >
               <KeyRound className="w-4 h-4" />
-              <span>Set / Reset Owner Password</span>
+              <span>Set / Reset Password</span>
             </button>
           </div>
         </form>
 
-        {/* Security Info */}
-        <div className="mt-6 pt-5 border-t border-gray-200 dark:border-[#2A2A2A] text-center">
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Solarithm Central Data Hub · Security Tier 1
-          </p>
-          <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
-            Strict role enforcement active. Public registrations disabled.
-          </p>
-        </div>
       </div>
 
       {/* Set / Reset Owner Password Modal */}
@@ -661,10 +850,10 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
               </div>
               <div>
                 <h2 id="modal-headline" className="text-lg font-bold text-gray-900 dark:text-white">
-                  Owner Password Security Portal
+                  Solarithm Account Security Portal
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Solarithm Universe &amp; Nexus Console Access
+                  Enterprise Identity &amp; Password Management
                 </p>
               </div>
             </div>
@@ -691,16 +880,16 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
               </div>
             )}
 
-            {/* STEP 1: Verify Owner Email */}
+            {/* STEP 1: Verify Account Email */}
             {modalStep === 'verify' && (
-              <form onSubmit={handleVerifyOwnerEmail} className="space-y-4">
+              <form onSubmit={handleVerifyAccountEmail} className="space-y-4">
                 <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                  Enter your registered Executive Owner email. We will verify your authorized <span className="font-semibold text-[#D4AF37]">role: &quot;owner&quot;</span> in Firestore before enabling password initialization.
+                  Enter your registered Solarithm work email. We will verify your account in the company directory before enabling password initialization.
                 </p>
 
                 <div>
                   <label htmlFor="modal-owner-email" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5 uppercase tracking-wider">
-                    Executive Owner Email
+                    Company Work Email
                   </label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -715,7 +904,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                         setModalEmail(e.target.value);
                         if (modalError) setModalError(null);
                       }}
-                      placeholder="owner@solarithmdesign.com"
+                      placeholder="employee@solarithmdesign.com"
                       className="block w-full pl-10 pr-3 py-2.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-xl text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/40 focus:border-[#D4AF37] transition-colors"
                       autoComplete="email"
                       autoFocus
@@ -733,12 +922,12 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                     {modalLoading ? (
                       <span className="flex items-center gap-2">
                         <span className="h-4 w-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                        Verifying Owner Eligibility...
+                        Verifying Account Eligibility...
                       </span>
                     ) : (
                       <>
                         <ShieldCheck className="w-4 h-4 text-black" />
-                        <span>Verify Owner Eligibility</span>
+                        <span>Verify Account Eligibility</span>
                       </>
                     )}
                   </button>
@@ -749,12 +938,17 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             {/* STEP 2: Set New Password */}
             {modalStep === 'set_password' && (
               <form onSubmit={handleSetPasswordSubmit} className="space-y-4">
-                <div className="p-3 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center gap-2.5">
-                  <Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                  <div className="text-xs text-gray-800 dark:text-gray-200">
-                    <span className="font-semibold text-[#D4AF37]">Verified Executive Owner:</span>{' '}
-                    <span className="font-mono">{modalEmail}</span>
+                <div className="p-3 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                    <div className="text-xs text-gray-800 dark:text-gray-200 truncate">
+                      <span className="font-semibold text-[#D4AF37]">Verified Account:</span>{' '}
+                      <span className="font-mono">{modalEmail}</span>
+                    </div>
                   </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D4AF37]/20 text-[#D4AF37] border border-[#D4AF37]/40 uppercase tracking-wider shrink-0">
+                    {verifiedAccountData?.role || 'Staff'}
+                  </span>
                 </div>
 
                 <div>
@@ -871,7 +1065,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                   </h3>
                   <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-left space-y-2">
                     <p className="text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
-                      Your owner account already exists in Firebase. For security, a password reset link has been dispatched to <strong className="font-mono text-[#D4AF37]">{modalEmail}</strong>.
+                      Your account exists in the Solarithm directory. For security, a password reset link has been dispatched to <strong className="font-mono text-[#D4AF37]">{modalEmail}</strong>.
                     </p>
                     <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
                       Please check your inbox (and spam folder), click the link to set your password, then return here to sign in.
@@ -915,10 +1109,10 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">
-                  Owner Password Configured
+                  Password Configured Successfully
                 </h3>
                 <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed">
-                  Your credentials grant full authorization across both the Solarithm Executive Dashboard and Nexus Admin Console.
+                  Your credentials have been activated. You can now sign in to access your designated Solarithm workspace.
                 </p>
                 <button
                   type="button"

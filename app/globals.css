@@ -626,5 +626,15 @@ html.light .bg-\[\#D4AF37\] * {
   border-radius: 9999px;
 }
 
+/* Ensure zero floating badge / Next.js dev overlay overlap in bottom corners */
+nextjs-portal,
+[data-nextjs-dev-tools-button],
+[data-nextjs-toast],
+#__next-build-watcher {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 
 

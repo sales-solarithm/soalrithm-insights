@@ -283,7 +283,7 @@ export function formatSafeDate(
  */
 const COMMON_INDIAN_SURNAMES = new Set([
   'patel', 'shah', 'mehta', 'sharma', 'verma', 'joshi', 'desai', 'trivedi',
-  'parmar', 'solanki', 'dave', 'pandya', 'rathod', 'chauhan', 'jadeja', 'panchal',
+  'parmar', 'solanki', 'solanke', 'dave', 'pandya', 'rathod', 'chauhan', 'jadeja', 'panchal',
   'modi', 'bhatt', 'gupta', 'singh', 'kumar', 'reddy', 'nair', 'iyer', 'rao',
   'agarwal', 'agrawal', 'choudhary', 'choudhury', 'jain', 'goyal', 'mishra', 'tiwari',
   'pandey', 'yadav', 'mali', 'soni', 'kulkarni', 'deshmukh', 'shinde', 'pawar',
@@ -412,7 +412,7 @@ export function getEmployeeNameEnhanced(
     return 'Deep Davara';
   } else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa') || cleanEmail === 'connect@solarithmdesign.com') {
     return 'Jay Shah';
-  } else if (cleanEmail.includes('prathamsolanke')) {
+  } else if (cleanEmail.includes('prathamsolanke') || cleanEmail.includes('prathamsolanki')) {
     return 'Solanke Pratham';
   } else if (cleanEmail.includes('kaushilparmar')) {
     return 'Parmar Kaushil';

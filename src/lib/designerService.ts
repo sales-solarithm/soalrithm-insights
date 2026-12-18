@@ -270,14 +270,23 @@ export function findDesignerByMatch(
 ): DesignerProfile | undefined {
   if (!identifier) return undefined;
   const target = identifier.trim().toLowerCase();
+  const normalizedTargetPrefix = target.split('@')[0].replace(/[0-9_.]/g, '');
 
   return pool.find((d) => {
+    const designerEmail = d.email.toLowerCase();
+    const designerPrefix = designerEmail.split('@')[0].replace(/[0-9_.]/g, '');
+    const isPrathamAlias = 
+      (target.includes('prathamsolanke') || target.includes('prathamsolanki') || normalizedTargetPrefix.startsWith('prathamsolank')) &&
+      (d.name.toLowerCase().includes('solanke') || d.name.toLowerCase().includes('solanki') || d.id === 'des-ps-005');
+
     return (
-      d.email.toLowerCase() === target ||
+      designerEmail === target ||
       d.id.toLowerCase() === target ||
       d.employeeId.toLowerCase() === target ||
       d.name.toLowerCase() === target ||
-      target.includes(d.email.toLowerCase())
+      target.includes(designerEmail) ||
+      isPrathamAlias ||
+      (normalizedTargetPrefix && normalizedTargetPrefix === designerPrefix)
     );
   });
 }

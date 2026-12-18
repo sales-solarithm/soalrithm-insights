@@ -33,36 +33,28 @@ export default function OwnerAuthGuard({ children }: OwnerAuthGuardProps) {
     );
   }
 
-  const isOwner = Boolean(
-    ownerProfile &&
-    (
-      String(ownerProfile.role || '').toLowerCase().trim() === 'owner' ||
-      String(ownerProfile.assignedRole || '').toLowerCase().trim() === 'owner' ||
-      String(ownerProfile.designation || '').toLowerCase().includes('owner') ||
-      String(ownerProfile.designation || '').toLowerCase().includes('partner')
-    )
-  );
-
-  if (status === 'unauthorized' || (ownerProfile && !isOwner)) {
-    return (
-      <AccessDenied
-        type="unauthorized"
-        userEmail={user?.email || ownerProfile?.email}
-        userId={user?.uid}
-        detectedRole={ownerProfile?.role || 'unregistered'}
-        errorMessage={authError || 'Only accounts with the "owner" role are permitted to view the Executive Console.'}
-        onSignOut={signOut}
-        onRetry={async () => {
-          if (refreshAuth) {
-            await refreshAuth();
-          } else {
-            window.location.reload();
-          }
-        }}
-        onLoginSuccess={() => {}}
-      />
-    );
+  // If status is authorized (either executive owner or registered employee), grant access
+  if (status === 'authorized') {
+    return <>{children}</>;
   }
 
-  return <>{children}</>;
+  // Truly unregistered or denied accounts
+  return (
+    <AccessDenied
+      type="unauthorized"
+      userEmail={user?.email || ownerProfile?.email}
+      userId={user?.uid}
+      detectedRole={ownerProfile?.role || 'unregistered'}
+      errorMessage={authError || 'This email is not registered in the Solarithm directory. Please contact your administrator.'}
+      onSignOut={signOut}
+      onRetry={async () => {
+        if (refreshAuth) {
+          await refreshAuth();
+        } else {
+          window.location.reload();
+        }
+      }}
+      onLoginSuccess={() => {}}
+    />
+  );
 }

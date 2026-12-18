@@ -35,7 +35,7 @@
   <g transform="translate(3, 2) scale(0.58)">
     <!-- 3D Extrusion -->
     <polygon points="56,12 62,17 56,47 50,42" fill="url(#appFavBoltSide)" />
-    <polygon points="50,42 56,47 74,47 68,42" fill="url(#favBoltShelf)" />
+    <polygon points="50,42 56,47 74,47 68,42" fill="url(#appFavBoltShelf)" />
     <polygon points="68,42 74,47 40,93 34,88" fill="url(#appFavBoltSide)" />
     <polygon points="28,48 46,48 52,53 34,53" fill="#6B1D00" />
 

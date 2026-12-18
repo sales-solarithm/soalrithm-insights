@@ -131,6 +131,9 @@ export default function DashboardPage() {
   } = useDataCache();
   const [activeTab, setActiveTab] = useState('Overview');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [employeeTab, setEmployeeTab] = useState<'App Launcher' | 'My Design Tasks' | 'Performance & Payouts' | 'Engineering Guidelines'>('App Launcher');
+  const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
+  const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
 
   const handleNavigateToPricing = useCallback(() => {
@@ -164,12 +167,31 @@ export default function DashboardPage() {
   // Executive profile & session controls
   const { 
     status: authStatus,
+    portalMode,
     authError,
     authNotice,
     ownerProfile, 
     signOut: handleSignOut,
     expireSession
   } = useOwnerAuth();
+
+  // Collapsible Ribbon Sidebar State (w-64 vs w-16)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
+
+  // Auto-collapse sidebar on screens between 768px and 1024px
+  useEffect(() => {
+    const handleAutoCollapse = () => {
+      if (typeof window !== 'undefined') {
+        if (window.innerWidth < 1024 && window.innerWidth >= 768) {
+          setIsSidebarCollapsed(true);
+          setIsEmployeeSidebarCollapsed(true);
+        }
+      }
+    };
+    handleAutoCollapse();
+    window.addEventListener('resize', handleAutoCollapse);
+    return () => window.removeEventListener('resize', handleAutoCollapse);
+  }, []);
 
   // Time-based filtering state
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
@@ -2251,16 +2273,294 @@ export default function DashboardPage() {
     return <OwnerLogin onSuccess={() => {}} externalError={authError} externalNotice={authNotice} />;
   }
 
+  // Dual-Role Gateway: If logged in as an Employee, render the dedicated Employee Portal
+  if (portalMode === 'employee') {
+    const employeeNavItems = [
+      { name: 'App Launcher' as const, icon: Compass, isComingSoon: false },
+      { name: 'My Design Tasks' as const, icon: Layers, isComingSoon: true },
+      { name: 'Performance & Payouts' as const, icon: Banknote, isComingSoon: true },
+      { name: 'Engineering Guidelines' as const, icon: FileText, isComingSoon: true },
+    ];
+
+    // Compute clean, prestigious role display for employee (strictly avoiding generic "Admin" / "Staff")
+    const getEmployeeDisplayRole = (): string => {
+      const designation = (executiveProfile?.designation || executiveProfile?.title || '').toString().trim();
+      const role = (executiveProfile?.role || executiveProfile?.assignedRole || '').toString().trim();
+      const department = (executiveProfile?.department || '').toString().trim();
+      const name = (executiveProfile?.name || '').toLowerCase();
+      const email = (executiveProfile?.email || '').toLowerCase();
+
+      if (designation && !['employee', 'staff', 'admin', 'user', 'owner', 'staff member'].includes(designation.toLowerCase())) {
+        return designation;
+      }
+      if (email.includes('pratham') || name.includes('pratham') || email.includes('solanke') || email.includes('solanki')) {
+        return 'Lead Designer';
+      }
+      if (department.toLowerCase().includes('design')) {
+        return 'Lead Designer';
+      }
+      if (department.toLowerCase().includes('sales')) {
+        return 'Sales Executive';
+      }
+      if (department.toLowerCase().includes('engineer')) {
+        return 'Design Engineer';
+      }
+      if (role && !['employee', 'staff', 'admin', 'user', 'owner'].includes(role.toLowerCase())) {
+        return role.charAt(0).toUpperCase() + role.slice(1);
+      }
+      return 'Lead Designer';
+    };
+
+    const displayRole = getEmployeeDisplayRole();
+
+    return (
+      <div className="flex flex-col h-screen overflow-hidden bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-white transition-colors">
+        {/* Compact & Clean Employee Header */}
+        <header className="py-2.5 flex items-center justify-between px-4 sm:px-6 bg-white dark:bg-[#1E1E1E] border-b border-gray-200 dark:border-[#333333] shrink-0 z-10 transition-colors shadow-xs">
+          <div className="flex items-center space-x-3">
+            <button
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                  setMobileEmployeeSidebarOpen(true);
+                } else {
+                  setIsEmployeeSidebarCollapsed((prev) => !prev);
+                }
+              }}
+              className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
+              title={isEmployeeSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+              aria-label="Toggle Navigation Sidebar"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <BrandingIcon className="w-8 h-8 sm:w-9 sm:h-9" />
+            <div className="flex flex-col">
+              <span className="text-base sm:text-lg font-bold text-gray-900 dark:text-white tracking-tight">
+                Solarithm Universe
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center space-x-2 sm:space-x-3">
+            <button
+              onClick={toggleTheme}
+              className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+
+            {/* Authenticated Employee Profile & Sign Out */}
+            <div className="flex items-center gap-2.5 pl-3 border-l border-gray-200 dark:border-[#333333]">
+              <div className="hidden sm:flex flex-col text-right">
+                <span className="text-xs font-semibold text-gray-900 dark:text-white">
+                  {formatIndianName(executiveProfile?.name || 'Solanke Pratham')}
+                </span>
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 self-end mt-0.5">
+                  {displayRole}
+                </span>
+              </div>
+
+              <div 
+                className="h-8 w-8 rounded-full bg-[#D4AF37] flex items-center justify-center text-black font-bold text-xs shrink-0 shadow-xs uppercase"
+                title={executiveProfile?.email || 'Employee'}
+              >
+                {getFirstName(executiveProfile?.name || 'Pratham').slice(0, 2).toUpperCase()}
+              </div>
+
+              <button
+                onClick={handleSignOutAndReset}
+                className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
+                title="Sign Out of Universe"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Mobile Slide-over Drawer for Employees */}
+        {mobileEmployeeSidebarOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex">
+            <div 
+              className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+              onClick={() => setMobileEmployeeSidebarOpen(false)}
+            />
+            <div className="relative flex-1 flex flex-col max-w-xs w-full bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] z-10 shadow-2xl">
+              <div className="p-4 flex items-center justify-between border-b border-gray-200 dark:border-[#333333]">
+                <div className="flex items-center space-x-2.5">
+                  <BrandingIcon className="w-7 h-7" />
+                  <span className="font-bold text-sm text-gray-900 dark:text-white">Solarithm Universe</span>
+                </div>
+                <button 
+                  onClick={() => setMobileEmployeeSidebarOpen(false)}
+                  className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525]"
+                  title="Close Navigation"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1">
+                {employeeNavItems.map((item) => {
+                  const isActive = employeeTab === item.name;
+                  return (
+                    <button
+                      key={item.name}
+                      onClick={() => {
+                        setEmployeeTab(item.name);
+                        setMobileEmployeeSidebarOpen(false);
+                      }}
+                      className={`flex items-center justify-between w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
+                          : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center min-w-0">
+                        <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                        <span className="truncate">{item.name}</span>
+                      </div>
+                      {item.isComingSoon && (
+                        <span className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0 ml-2">
+                          Soon
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-1 overflow-hidden">
+          {/* Collapsible Left Navigation Sidebar (w-64 expanded vs w-16 ribbon) */}
+          <aside
+            className={`bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-all duration-200 shrink-0 select-none ${
+              isEmployeeSidebarCollapsed ? 'w-16' : 'w-64'
+            }`}
+          >
+            <nav className="flex-1 overflow-y-auto py-4">
+              <ul className={`space-y-1.5 ${isEmployeeSidebarCollapsed ? 'px-2' : 'px-3'}`}>
+                {employeeNavItems.map((item) => {
+                  const isActive = employeeTab === item.name;
+
+                  if (isEmployeeSidebarCollapsed) {
+                    return (
+                      <li key={item.name} className="relative group">
+                        <button
+                          onClick={() => setEmployeeTab(item.name)}
+                          className={`flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37] shadow-xs'
+                              : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                          title={item.isComingSoon ? `${item.name} (Coming Soon)` : item.name}
+                          aria-label={item.name}
+                        >
+                          <item.icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                        </button>
+                        {/* Tooltip on hover */}
+                        <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50 flex items-center gap-1.5">
+                          <span>{item.name}</span>
+                          {item.isComingSoon && (
+                            <span className="text-[10px] text-amber-400 font-normal">(Coming Soon)</span>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  }
+
+                  return (
+                    <li key={item.name}>
+                      <button
+                        onClick={() => setEmployeeTab(item.name)}
+                        className={`flex items-center justify-between w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
+                          isActive 
+                            ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
+                            : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <div className="flex items-center min-w-0">
+                          <item.icon className={`w-4 h-4 mr-3 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                          <span className="truncate">{item.name}</span>
+                        </div>
+                        {item.isComingSoon && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-500/10 text-amber-500 border border-amber-500/20 shrink-0 ml-2">
+                            Coming Soon
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+          </aside>
+
+          {/* Main Content Area */}
+          <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-50 dark:bg-[#121212]">
+            <div className="max-w-7xl mx-auto w-full">
+              {employeeTab === 'App Launcher' ? (
+                <AppLauncherTab
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'employee'}
+                  currentDepartment={executiveProfile?.department}
+                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
+                  portalMode="employee"
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center min-h-[460px] text-center p-8 bg-white dark:bg-[#1E1E1E] rounded-2xl border border-gray-200 dark:border-[#333333] shadow-sm max-w-xl mx-auto my-8">
+                  <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37] mb-5 shadow-sm">
+                    {employeeTab === 'My Design Tasks' && <Layers className="w-8 h-8" />}
+                    {employeeTab === 'Performance & Payouts' && <Banknote className="w-8 h-8" />}
+                    {employeeTab === 'Engineering Guidelines' && <FileText className="w-8 h-8" />}
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 uppercase tracking-wider mb-3">
+                    Module In Active Development
+                  </span>
+                  <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
+                    {employeeTab}
+                  </h2>
+                  <p className="text-sm text-gray-500 dark:text-gray-400 max-w-md mb-6 leading-relaxed">
+                    {employeeTab === 'My Design Tasks' &&
+                      'Direct synchronization with Designer Studio CAD/SLD production queues and automated deliverable handoffs is launching soon.'}
+                    {employeeTab === 'Performance & Payouts' &&
+                      'Track project completions, milestone bonuses, and speed metrics directly inside your unified Solarithm Universe profile.'}
+                    {employeeTab === 'Engineering Guidelines' &&
+                      'Centralized standard operating procedures (SOPs), DISCOM interconnection rules, and solar engineering code references.'}
+                  </p>
+                  <button
+                    onClick={() => setEmployeeTab('App Launcher')}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[#D4AF37] hover:bg-[#c49f2c] text-black transition-colors cursor-pointer shadow-sm"
+                  >
+                    <Compass className="w-4 h-4" />
+                    <span>Return to App Launcher</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-white transition-colors">
       {/* Global Header */}
       <header className="py-3 flex items-center justify-between px-4 sm:px-6 bg-white dark:bg-[#1E1E1E] border-b border-gray-200 dark:border-[#333333] shrink-0 z-10 transition-colors shadow-sm">
         <div className="flex items-center space-x-3">
           <button
-            onClick={() => setMobileSidebarOpen(true)}
-            className="md:hidden p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
-            title="Open Menu"
-            aria-label="Open Navigation Menu"
+            onClick={() => {
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                setMobileSidebarOpen(true);
+              } else {
+                setIsSidebarCollapsed((prev) => !prev);
+              }
+            }}
+            className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
+            title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+            aria-label="Toggle Navigation Sidebar"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -2381,20 +2681,20 @@ export default function DashboardPage() {
                 );
               })}
             </nav>
-            <div className="p-3 border-t border-gray-200 dark:border-[#333333]">
+            <div className="p-3 pb-4 border-t border-gray-200 dark:border-[#333333] shrink-0 bg-white dark:bg-[#1E1E1E] relative z-20">
               <button
                 onClick={() => {
                   setActiveTab('Settings');
                   setMobileSidebarOpen(false);
                 }}
-                className={`flex items-center w-full px-3 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
+                className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
                   activeTab === 'Settings'
-                    ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold'
+                    ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold'
                     : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
                 }`}
               >
                 <Settings className={`w-4 h-4 mr-3 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
-                Company Settings
+                <span className="truncate">Company Settings</span>
               </button>
             </div>
           </div>
@@ -2402,14 +2702,42 @@ export default function DashboardPage() {
       )}
 
       <div className="flex flex-1 overflow-hidden">
-        {/* Desktop Sidebar */}
-        <aside className="w-64 bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-colors shrink-0">
+        {/* Desktop Sidebar (Collapsible: w-64 expanded vs w-16 ribbon) */}
+        <aside
+          className={`bg-white dark:bg-[#1E1E1E] border-r border-gray-200 dark:border-[#333333] hidden md:flex flex-col transition-all duration-200 shrink-0 select-none ${
+            isSidebarCollapsed ? 'w-16' : 'w-64'
+          }`}
+        >
           <nav className="flex-1 overflow-y-auto py-4">
-            <ul className="space-y-1.5 px-3">
+            <ul className={`space-y-1.5 ${isSidebarCollapsed ? 'px-2' : 'px-3'}`}>
               {stats.map((item) => {
                 const isActive = item.name === 'Overview'
                   ? (activeTab === 'Overview' || activeTab === 'Dashboard')
                   : activeTab === item.name;
+
+                if (isSidebarCollapsed) {
+                  return (
+                    <li key={item.name} className="relative group">
+                      <button
+                        onClick={() => setActiveTab(item.name)}
+                        className={`flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37] shadow-xs'
+                            : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                        title={item.name}
+                        aria-label={item.name}
+                      >
+                        <item.icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                      </button>
+                      {/* Tooltip on hover */}
+                      <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50">
+                        {item.name}
+                      </div>
+                    </li>
+                  );
+                }
+
                 return (
                   <li key={item.name}>
                     <button
@@ -2428,18 +2756,38 @@ export default function DashboardPage() {
               })}
             </ul>
           </nav>
-          <div className="p-3 border-t border-gray-200 dark:border-[#333333]">
-            <button 
-              onClick={() => setActiveTab('Settings')}
-              className={`flex items-center w-full px-3 py-2 rounded-lg font-medium text-xs transition-colors cursor-pointer ${
-                activeTab === 'Settings' 
-                  ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] font-semibold' 
-                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
-              }`}
-            >
-              <Settings className={`w-4 h-4 mr-3 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
-              Company Settings
-            </button>
+          <div className={`border-t border-gray-200 dark:border-[#333333] shrink-0 bg-white dark:bg-[#1E1E1E] relative z-20 ${isSidebarCollapsed ? 'p-2 pb-3' : 'p-3 pb-3.5'}`}>
+            {isSidebarCollapsed ? (
+              <div className="relative group">
+                <button
+                  onClick={() => setActiveTab('Settings')}
+                  className={`flex items-center justify-center w-full p-2.5 rounded-xl font-medium text-xs transition-colors cursor-pointer ${
+                    activeTab === 'Settings'
+                      ? 'bg-[#D4AF37]/15 text-[#D4AF37] border-l-2 border-[#D4AF37]'
+                      : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-[#252525] hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                  title="Company Settings"
+                  aria-label="Company Settings"
+                >
+                  <Settings className={`w-5 h-5 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
+                </button>
+                <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 px-2.5 py-1 bg-gray-900 text-white text-xs font-semibold rounded-md shadow-lg pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity z-50">
+                  Company Settings
+                </div>
+              </div>
+            ) : (
+              <button 
+                onClick={() => setActiveTab('Settings')}
+                className={`flex items-center w-full px-3 py-2.5 rounded-lg font-medium text-xs transition-colors cursor-pointer text-left ${
+                  activeTab === 'Settings' 
+                    ? 'bg-gray-100 dark:bg-[#252525] text-gray-900 dark:text-white border-l-2 border-[#D4AF37] shadow-sm font-semibold' 
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#252525]/60 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <Settings className={`w-4 h-4 mr-3 shrink-0 ${activeTab === 'Settings' ? 'text-[#D4AF37]' : ''}`} />
+                <span className="truncate">Company Settings</span>
+              </button>
+            )}
           </div>
         </aside>
 
@@ -3149,7 +3497,10 @@ export default function DashboardPage() {
               <AppLauncherTab
                 currentEmail={executiveProfile?.email}
                 currentRole={executiveProfile?.role || 'owner'}
+                currentDepartment={executiveProfile?.department}
+                currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
                 onNavigateToRegistry={() => setActiveTab('App Registry')}
+                portalMode="executive"
               />
             )}
 

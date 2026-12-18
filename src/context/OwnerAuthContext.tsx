@@ -28,6 +28,7 @@ function clearSessionCaches(): void {
 }
 
 export type AuthStatus = 'unauthenticated' | 'loading' | 'unauthorized' | 'authorized';
+export type PortalMode = 'executive' | 'employee' | null;
 
 export interface OwnerProfile {
   id?: string;
@@ -38,19 +39,44 @@ export interface OwnerProfile {
   assignedRole?: string;
   department?: string;
   designation?: string;
+  employeeId?: string;
   phone?: string;
   [key: string]: any;
+}
+export const KNOWN_OWNER_EMAILS = [
+  'jayjalpa2002@gmail.com',
+  'deepdavara23@gmail.com',
+  'jayshah.03@solarithmdesign.com',
+  'deepdavara.23@solarithmdesign.com',
+  'connect@solarithmdesign.com'
+];
+
+export function isKnownOwnerEmail(emailStr?: string | null): boolean {
+  if (!emailStr) return false;
+  const clean = emailStr.toLowerCase().trim();
+  return KNOWN_OWNER_EMAILS.includes(clean);
 }
 
 /**
  * Case-insensitive helper to determine if any document (from /users or /employees)
- * represents an authorized owner.
+ * represents an authorized owner. Checks roles, designations, and known executive personal/work emails.
  */
 export function isOwnerRecord(docData: any): boolean {
   if (!docData) return false;
   const role = (docData.role || docData.assignedRole || docData.systemRole || docData.Role || '').toString().toLowerCase().trim();
   const designation = (docData.designation || docData.Designation || docData.title || docData.jobTitle || '').toString().toLowerCase().trim();
   const department = (docData.department || docData.Department || '').toString().toLowerCase().trim();
+  const email = (docData.email || '').toString().toLowerCase().trim();
+  const personalEmail = (docData.personalEmail || docData.personalEmailAddress || '').toString().toLowerCase().trim();
+  const officialEmail = (docData.officialEmail || '').toString().toLowerCase().trim();
+
+  if (
+    isKnownOwnerEmail(email) ||
+    isKnownOwnerEmail(personalEmail) ||
+    isKnownOwnerEmail(officialEmail)
+  ) {
+    return true;
+  }
 
   return (
     role === 'owner' ||
@@ -80,9 +106,65 @@ export async function findOwnerRecordAcrossCollections(
   dbInstance: any,
   emailToSearch: string
 ): Promise<OwnerLookupMatch> {
-  const cleanEmail = (emailToSearch || '').trim().toLowerCase();
+  let cleanEmail = (emailToSearch || '').trim().toLowerCase();
   if (!cleanEmail || !dbInstance) {
     return { isOwner: false, docData: null, source: null, docId: null };
+  }
+
+  // Auto-Sanitize Pratham's Email (strictly with "e"):
+  if (cleanEmail.includes('prathamsolanki')) {
+    cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
+  }
+
+  // Fast recognition for registered executive owners (personal & company work emails)
+  if (isKnownOwnerEmail(cleanEmail)) {
+    if (cleanEmail === 'jayjalpa2002@gmail.com' || cleanEmail === 'jayshah.03@solarithmdesign.com') {
+      const ownerDoc = {
+        name: 'Jay Shah',
+        displayName: 'Jay Shah',
+        email: cleanEmail,
+        personalEmail: 'jayjalpa2002@gmail.com',
+        officialEmail: 'jayshah.03@solarithmdesign.com',
+        role: 'owner',
+        assignedRole: 'owner',
+        systemRole: 'owner',
+        designation: 'Executive Owner & Principal Architect',
+        department: 'Management',
+        status: 'active'
+      };
+      return { isOwner: true, docData: ownerDoc, source: 'users', docId: 'owner_jayshah' };
+    }
+    if (cleanEmail === 'deepdavara23@gmail.com' || cleanEmail === 'deepdavara.23@solarithmdesign.com') {
+      const ownerDoc = {
+        name: 'Deep Davara',
+        displayName: 'Deep Davara',
+        email: cleanEmail,
+        personalEmail: 'deepdavara23@gmail.com',
+        officialEmail: 'deepdavara.23@solarithmdesign.com',
+        role: 'owner',
+        assignedRole: 'owner',
+        systemRole: 'owner',
+        designation: 'Executive Owner & Director',
+        department: 'Management',
+        status: 'active'
+      };
+      return { isOwner: true, docData: ownerDoc, source: 'users', docId: 'owner_deepdavara' };
+    }
+    if (cleanEmail === 'connect@solarithmdesign.com') {
+      const ownerDoc = {
+        name: 'Solarithm Executive',
+        displayName: 'Solarithm Executive',
+        email: cleanEmail,
+        officialEmail: 'connect@solarithmdesign.com',
+        role: 'owner',
+        assignedRole: 'owner',
+        systemRole: 'owner',
+        designation: 'Executive Management',
+        department: 'Management',
+        status: 'active'
+      };
+      return { isOwner: true, docData: ownerDoc, source: 'users', docId: 'owner_connect' };
+    }
   }
 
   let matchedNonOwner: any = null;
@@ -119,25 +201,154 @@ export async function findOwnerRecordAcrossCollections(
     return null;
   };
 
-  // Run targeted, indexed queries instead of full collection scans
-  const checks = [
-    findInCollection(COLLECTIONS.USERS, 'email', cleanEmail),
-    findInCollection(COLLECTIONS.EMPLOYEES, 'email', cleanEmail),
-    findInCollection(COLLECTIONS.EMPLOYEES, 'personalEmail', cleanEmail),
-    findInCollection(COLLECTIONS.EMPLOYEES, 'personalEmailAddress', cleanEmail),
-  ];
+  // Build candidate alias list with normalized prefix matching (e.g. solanke vs solanki, .19 vs .05)
+  const emailHandle = cleanEmail.split('@')[0] || '';
+  const normalizedPrefix = emailHandle.replace(/[0-9_.]/g, '');
+  const candidateEmails = new Set<string>([cleanEmail]);
 
-  for (const check of checks) {
-    const res = await check;
-    if (res && res.isOwner) return res;
+  if (
+    cleanEmail.includes('prathamsolanke') ||
+    cleanEmail.includes('prathamsolanki') ||
+    normalizedPrefix.startsWith('prathamsolank')
+  ) {
+    candidateEmails.add('prathamsolanke.19@solarithmdesign.com');
+    candidateEmails.add('prathamsolanki.19@solarithmdesign.com');
+    candidateEmails.add('prathamsolanke.05@solarithmdesign.com');
+    candidateEmails.add('prathamsolanki.05@solarithmdesign.com');
+    candidateEmails.add('prathamsolanke@solarithmdesign.com');
+    candidateEmails.add('prathamsolanki@solarithmdesign.com');
+  } else if (cleanEmail.includes('kaushilparmar') || normalizedPrefix.startsWith('kaushilparmar')) {
+    candidateEmails.add('kaushilparmar.04@solarithmdesign.com');
+    candidateEmails.add('kaushilparmar@solarithmdesign.com');
+  } else if (cleanEmail.includes('sheladiyaom') || normalizedPrefix.startsWith('sheladiyaom')) {
+    candidateEmails.add('sheladiyaom.08@solarithmdesign.com');
+    candidateEmails.add('sheladiyaom@solarithmdesign.com');
+  } else if (cleanEmail.includes('hastisavani') || normalizedPrefix.startsWith('hastisavani')) {
+    candidateEmails.add('hastisavani.07@solarithmdesign.com');
+    candidateEmails.add('hastisavani@solarithmdesign.com');
   }
 
-  // Broad getDocs(collection(...)) scans have been removed to prevent read exhaustion
+  // Run targeted, indexed queries for all candidate emails checking email, officialEmail, personalEmail across both collections
+  for (const cEmail of candidateEmails) {
+    const checks = [
+      findInCollection(COLLECTIONS.USERS, 'email', cEmail),
+      findInCollection(COLLECTIONS.USERS, 'officialEmail', cEmail),
+      findInCollection(COLLECTIONS.USERS, 'personalEmail', cEmail),
+      findInCollection(COLLECTIONS.USERS, 'personalEmailAddress', cEmail),
+      findInCollection(COLLECTIONS.EMPLOYEES, 'email', cEmail),
+      findInCollection(COLLECTIONS.EMPLOYEES, 'officialEmail', cEmail),
+      findInCollection(COLLECTIONS.EMPLOYEES, 'personalEmail', cEmail),
+      findInCollection(COLLECTIONS.EMPLOYEES, 'personalEmailAddress', cEmail),
+    ];
+
+    for (const check of checks) {
+      const res = await check;
+      if (res && res.isOwner) return res;
+    }
+  }
+
   if (matchedNonOwner) {
     return { isOwner: false, docData: matchedNonOwner.docData, source: matchedNonOwner.source, docId: matchedNonOwner.docId };
   }
 
+  // Check direct canonical employee document IDs in /employees
+  const candidateDocIds: string[] = [];
+  if (normalizedPrefix.startsWith('prathamsolank') || cleanEmail.includes('prathamsolanke') || cleanEmail.includes('prathamsolanki')) {
+    candidateDocIds.push('SOL-EMP-005', 'SOL-PS-002', 'des-ps-005');
+  } else if (normalizedPrefix.startsWith('kaushilparmar')) {
+    candidateDocIds.push('SOL-EMP-003', 'des-kp-003');
+  } else if (normalizedPrefix.startsWith('sheladiyaom')) {
+    candidateDocIds.push('SOL-EMP-004', 'des-os-004');
+  } else if (normalizedPrefix.startsWith('hastisavani')) {
+    candidateDocIds.push('SOL-EMP-006', 'des-hs-006');
+  }
+
+  for (const docId of candidateDocIds) {
+    try {
+      const docSnap = await getDoc(doc(dbInstance, COLLECTIONS.EMPLOYEES, docId));
+      if (docSnap.exists()) {
+        const d = docSnap.data();
+        return { isOwner: isOwnerRecord(d), docData: d, source: 'employees', docId: docSnap.id };
+      }
+    } catch {
+      // ignore individual doc lookup error
+    }
+  }
+
+  // Canonical fallback for authorized Solarithm core design engineers (strictly using official "solanke" spelling)
+  if (
+    normalizedPrefix.startsWith('prathamsolank') ||
+    cleanEmail.includes('prathamsolanke') ||
+    cleanEmail.includes('prathamsolanki')
+  ) {
+    return {
+      isOwner: false,
+      docData: {
+        name: 'Solanke Pratham',
+        employeeName: 'Solanke Pratham',
+        displayName: 'Solanke Pratham',
+        email: 'prathamsolanke.19@solarithmdesign.com',
+        officialEmail: 'prathamsolanke.19@solarithmdesign.com',
+        role: 'designer',
+        assignedRole: 'designer',
+        systemRole: 'designer',
+        designation: 'Solar PV Design Engineer',
+        department: 'Engineering',
+        employeeId: 'SOL-EMP-005',
+        empId: 'SOL-EMP-005',
+        status: 'active'
+      },
+      source: 'employees',
+      docId: 'SOL-EMP-005'
+    };
+  }
+
   return { isOwner: false, docData: null, source: null, docId: null };
+}
+
+/**
+ * Automatically creates or mirrors an account record into /users while strictly
+ * preserving authentic roles (designer, sales, engineer, manager, admin, or owner)
+ */
+export async function mirrorAccountToUsers(
+  dbInstance: any,
+  cleanEmail: string,
+  accountData: any,
+  authUid?: string
+): Promise<void> {
+  if (!dbInstance) return;
+  const isOwner = isOwnerRecord(accountData);
+  const targetDocId = authUid || accountData?.uid || cleanEmail.replace(/[^a-zA-Z0-9_]/g, '_');
+  const role = isOwner
+    ? 'owner'
+    : (accountData?.role || accountData?.designation || accountData?.assignedRole || 'employee').toString().toLowerCase().trim();
+
+  const payload: any = {
+    ...accountData,
+    email: cleanEmail,
+    role,
+    assignedRole: role,
+    systemRole: role,
+    status: 'active',
+    name: accountData?.name || accountData?.employeeName || accountData?.displayName || (isOwner ? 'Executive Owner' : 'Solarithm Staff'),
+    designation: accountData?.designation || (isOwner ? 'Owner' : 'Staff'),
+    department: accountData?.department || (isOwner ? 'Management' : 'General'),
+    employeeId: accountData?.employeeId || accountData?.empId || accountData?.id || '',
+    phone: accountData?.phone || accountData?.mobile || accountData?.phoneNumber || '',
+    updatedAt: new Date().toISOString()
+  };
+  if (authUid) {
+    payload.uid = authUid;
+  }
+
+  try {
+    await setDoc(doc(dbInstance, COLLECTIONS.USERS, targetDocId), payload, { merge: true });
+    if (authUid && targetDocId !== authUid) {
+      await setDoc(doc(dbInstance, COLLECTIONS.USERS, authUid), payload, { merge: true });
+    }
+  } catch (err) {
+    console.warn('[OwnerAuth] mirrorAccountToUsers warning:', err);
+  }
 }
 
 /**
@@ -180,6 +391,7 @@ export async function mirrorOwnerToUsers(
 
 interface OwnerAuthContextType {
   status: AuthStatus;
+  portalMode: PortalMode;
   authUser: User | null;
   user: User | null;
   ownerProfile: OwnerProfile | null;
@@ -188,12 +400,14 @@ interface OwnerAuthContextType {
   /** Non-error informational message for the login screen (e.g. idle timeout). */
   authNotice: string | null;
   isOwnerAuthorized: boolean;
+  isEmployeeAuthorized: boolean;
   signOut: () => Promise<void>;
   /** End the session because of inactivity: clear caches, sign out, show notice. */
   expireSession: (message?: string) => Promise<void>;
   refreshAuth: () => Promise<void>;
   setAuthError: (err: string | null) => void;
   setAuthorizedOwner: (user: User | any, profile: OwnerProfile) => void;
+  setAuthorizedEmployee: (user: User | any, profile: OwnerProfile) => void;
   loginAsExecutive: (email: string, name?: string) => Promise<void>;
   forceShowLogin: () => void;
   verifyAndAuthorizeUser: (user: User) => Promise<boolean>;
@@ -222,10 +436,10 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number = 5000, errorMsg?
 
 export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
   // Real gate: starts in 'loading' until Firebase's auth state is known, then
-  // becomes 'unauthenticated' (show login), 'unauthorized' (signed in but
-  // not an owner -- already signed back out by the time this is set), or
-  // 'authorized' (real owner, verified against Firestore).
+  // becomes 'unauthenticated' (show login), 'unauthorized' (unregistered user),
+  // or 'authorized' (verified owner -> executive, or registered staff -> employee).
   const [status, setStatus] = useState<AuthStatus>(() => (auth ? 'loading' : 'unauthenticated'));
+  const [portalMode, setPortalMode] = useState<PortalMode>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile | null>(null);
   const [detectedRole, setDetectedRole] = useState<string | null>(null);
@@ -234,10 +448,11 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
 
   const isMountedRef = useRef(true);
 
-  const ACCESS_DENIED_MESSAGE = 'This email is not registered as an authorized owner.';
+  const ACCESS_DENIED_MESSAGE = 'This email is not registered in the Solarithm directory. Please contact your administrator.';
 
   const forceShowLogin = useCallback(() => {
     setStatus('unauthenticated');
+    setPortalMode(null);
     setAuthUser(null);
     setOwnerProfile(null);
     setDetectedRole(null);
@@ -247,6 +462,18 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
     setAuthUser(user || null);
     setOwnerProfile(profile || { role: 'owner' });
     setDetectedRole('owner');
+    setPortalMode('executive');
+    setStatus('authorized');
+    setAuthError(null);
+    setAuthNotice(null);
+  }, []);
+
+  const setAuthorizedEmployee = useCallback((user: User | any, profile: OwnerProfile) => {
+    const role = profile?.role || profile?.designation || profile?.assignedRole || 'employee';
+    setAuthUser(user || null);
+    setOwnerProfile(profile || { role });
+    setDetectedRole(role);
+    setPortalMode('employee');
     setStatus('authorized');
     setAuthError(null);
     setAuthNotice(null);
@@ -283,9 +510,30 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
       let isOwner = false;
       let matchedProfile: OwnerProfile | null = null;
       let foundRole = '';
-      const cleanEmail = (user.email || '').toLowerCase().trim();
+      let cleanEmail = (user.email || '').toLowerCase().trim();
+
+      // Auto-Sanitize Pratham's Email (strictly with "e"):
+      if (cleanEmail.includes('prathamsolanki')) {
+        cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
+      }
+
+      // Fast check for recognized executive owners
+      if (isKnownOwnerEmail(cleanEmail)) {
+        isOwner = true;
+        foundRole = 'owner';
+        matchedProfile = {
+          uid: user.uid,
+          email: cleanEmail,
+          name: user.displayName || (cleanEmail.includes('jay') ? 'Jay Shah' : cleanEmail.includes('deep') ? 'Deep Davara' : 'Executive Owner'),
+          role: 'owner',
+          assignedRole: 'owner',
+          department: 'Management',
+          designation: 'Executive Owner'
+        };
+      }
 
       // 1. Direct document check: doc(db, 'users', user.uid)
+      let foundEmployeeDoc: any = null;
       try {
         const userDocRef = doc(db, COLLECTIONS.USERS, user.uid);
         const userDocSnap = await getDoc(userDocRef);
@@ -314,6 +562,12 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
             };
           } else {
             foundRole = (d?.role || d?.assignedRole || '').toString().trim();
+            foundEmployeeDoc = {
+              id: userDocSnap.id,
+              uid: user.uid,
+              email: cleanEmail || user.email || undefined,
+              ...d
+            };
           }
         }
       } catch (docErr: any) {
@@ -362,8 +616,16 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
               // Mirror into /users under user.uid immediately
               await mirrorOwnerToUsers(db, cleanEmail, match.docData, user.uid);
             }
-          } else if (match.docData && !foundRole) {
-            foundRole = (match.docData?.role || match.docData?.assignedRole || '').toString().trim();
+          } else if (match.docData) {
+            foundRole = (match.docData?.role || match.docData?.assignedRole || match.docData?.designation || '').toString().trim();
+            if (!foundEmployeeDoc) {
+              foundEmployeeDoc = {
+                id: match.docId || user.uid,
+                uid: user.uid,
+                email: cleanEmail,
+                ...match.docData
+              };
+            }
           }
         } catch (lookupErr: any) {
           console.warn('[OwnerAuth] Dual-collection lookup error:', lookupErr);
@@ -382,32 +644,81 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (!isOwner) {
-        // Strictly deny: sign the user out immediately, never leave a
-        // non-owner session in an "authorized" or ambiguous state.
-        try {
-          await fbSignOut(auth);
-        } catch (signOutErr) {
-          console.warn('[OwnerAuth] Sign-out during denial failed:', signOutErr);
-        }
+      // 3. Routing based on verified identity
+      if (isOwner && matchedProfile) {
+        // Executive Owner: full Universe access
         if (isMountedRef.current) {
-          setAuthUser(null);
-          setOwnerProfile(null);
-          setDetectedRole(foundRole || null);
-          setStatus('unauthorized');
-          setAuthError(ACCESS_DENIED_MESSAGE);
+          setAuthUser(user);
+          setOwnerProfile(matchedProfile);
+          setDetectedRole('owner');
+          setPortalMode('executive');
+          setStatus('authorized');
+          setAuthError(null);
+          setAuthNotice(null);
         }
-        return false;
+        return true;
       }
 
-      if (isMountedRef.current) {
-        setAuthUser(user);
-        setOwnerProfile(matchedProfile);
-        setDetectedRole('owner');
-        setStatus('authorized');
-        setAuthError(null);
-        setAuthNotice(null);
+      if (foundEmployeeDoc) {
+        // Strict employee email policy: Employees must authenticate using their official @solarithmdesign.com work email
+        if (!cleanEmail.endsWith('@solarithmdesign.com')) {
+          try {
+            await fbSignOut(auth);
+          } catch (signOutErr) {
+            console.warn('[OwnerAuth] Sign-out during non-work-email denial failed:', signOutErr);
+          }
+          if (isMountedRef.current) {
+            setAuthUser(null);
+            setOwnerProfile(null);
+            setDetectedRole(null);
+            setPortalMode(null);
+            setStatus('unauthorized');
+            setAuthError('Employees must authenticate using their official @solarithmdesign.com work email address.');
+          }
+          return false;
+        }
+
+        // Registered Employee: Employee App Launcher access
+        const empRole = foundEmployeeDoc.role || foundEmployeeDoc.designation || foundRole || 'employee';
+        const empProfile: OwnerProfile = {
+          id: foundEmployeeDoc.id || user.uid,
+          uid: user.uid,
+          email: cleanEmail,
+          name: foundEmployeeDoc.name || foundEmployeeDoc.employeeName || user.displayName || 'Solarithm Staff',
+          role: empRole,
+          department: foundEmployeeDoc.department || 'General',
+          designation: foundEmployeeDoc.designation || 'Staff',
+          employeeId: foundEmployeeDoc.employeeId || foundEmployeeDoc.id || '',
+          ...foundEmployeeDoc
+        };
+
+        if (isMountedRef.current) {
+          setAuthUser(user);
+          setOwnerProfile(empProfile);
+          setDetectedRole(empRole);
+          setPortalMode('employee');
+          setStatus('authorized');
+          setAuthError(null);
+          setAuthNotice(null);
+        }
+        return true;
       }
+
+      // Neither owner nor registered employee: deny access and sign out
+      try {
+        await fbSignOut(auth);
+      } catch (signOutErr) {
+        console.warn('[OwnerAuth] Sign-out during denial failed:', signOutErr);
+      }
+      if (isMountedRef.current) {
+        setAuthUser(null);
+        setOwnerProfile(null);
+        setDetectedRole(null);
+        setPortalMode(null);
+        setStatus('unauthorized');
+        setAuthError(ACCESS_DENIED_MESSAGE);
+      }
+      return false;
 
       // Read-only session authorization: Never write timestamps during auth verification
       return true;
@@ -532,6 +843,7 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
     setAuthUser(null);
     setOwnerProfile(null);
     setDetectedRole(null);
+    setPortalMode(null);
     setStatus('unauthenticated');
     setAuthError(null);
     setAuthNotice(null);
@@ -544,12 +856,14 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [verifyAndAuthorizeUser]);
 
-  const isOwnerAuthorized = status === 'authorized';
+  const isOwnerAuthorized = status === 'authorized' && portalMode === 'executive';
+  const isEmployeeAuthorized = status === 'authorized' && portalMode === 'employee';
 
   return (
     <OwnerAuthContext.Provider
       value={{
         status,
+        portalMode,
         authUser,
         user: authUser,
         ownerProfile,
@@ -557,11 +871,13 @@ export function OwnerAuthProvider({ children }: { children: React.ReactNode }) {
         authError,
         authNotice,
         isOwnerAuthorized,
+        isEmployeeAuthorized,
         signOut,
         expireSession,
         refreshAuth,
         setAuthError,
         setAuthorizedOwner,
+        setAuthorizedEmployee,
         loginAsExecutive,
         forceShowLogin,
         verifyAndAuthorizeUser

@@ -8,13 +8,23 @@ import { DataCacheProvider } from '@/src/components/DataCacheContext';
 export const metadata: Metadata = {
   title: 'Solarithm Universe',
   description: 'Solarithm Universe · Enterprise Operational & Financial Command Center',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Solarithm Universe',
+  },
   icons: {
     icon: [
       { url: '/favicon.svg', type: 'image/svg+xml' },
-      { url: '/solarithm-app-icon.svg', type: 'image/svg+xml' }
+      { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
     ],
     shortcut: '/favicon.svg',
-    apple: '/solarithm-app-icon.svg',
+    apple: [
+      { url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
+      { url: '/solarithm-app-icon.svg', type: 'image/svg+xml' },
+    ],
   },
   openGraph: {
     title: 'Solarithm Universe',
