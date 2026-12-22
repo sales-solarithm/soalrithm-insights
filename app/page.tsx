@@ -112,6 +112,7 @@ import CommercialHub from '@/src/components/CommercialHub/CommercialHub';
 import EditProjectModal from '@/src/components/EditProjectModal';
 import EditClientModal from '@/src/components/EditClientModal';
 import ProjectsDirectory from '@/src/components/ProjectsDirectory';
+import AddProjectModal from '@/src/components/AddProjectModal';
 import ApprovalsTab from '@/src/components/ApprovalsTab';
 import AppRegistryTab from '@/src/components/AppRegistryTab';
 import ClientsTab from '@/src/components/ClientsTab';
@@ -375,12 +376,18 @@ export default function DashboardPage() {
   }, [clients, users, clientSearchTerm, clientSalesFilter, clientSalesOptions, clientSortKey, clientSortDirection]);
 
   // Modal states
+  const [isAddProjectModalOpen, setIsAddProjectModalOpen] = useState(false);
   const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<any>(null);
   const [editingClient, setEditingClient] = useState<any | null>(null);
   const [projectPendingDeletion, setProjectPendingDeletion] = useState<any>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
   const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null);
+
+  const handleProjectCreated = useCallback((newProject: any) => {
+    if (!newProject) return;
+    setProjects((prev) => [newProject, ...prev]);
+  }, []);
 
   const handleSignOutAndReset = useCallback(async () => {
     setProjects([]);
@@ -394,6 +401,7 @@ export default function DashboardPage() {
     setSalaryHistory([]);
     setEditingProject(null);
     setIsEditProjectModalOpen(false);
+    setIsAddProjectModalOpen(false);
     setActiveTab('Overview');
     await handleSignOut();
   }, [handleSignOut]);
@@ -3438,6 +3446,10 @@ export default function DashboardPage() {
                 clients={clients || []}
                 users={users || []}
                 invoices={invoices || []}
+                pricingRules={pricingRules || []}
+                commissionRules={commissionRules || []}
+                onOpenAddProject={() => setIsAddProjectModalOpen(true)}
+                onProjectCreated={handleProjectCreated}
                 onUpdateProject={handleUpdateProject}
                 onDeleteProject={handleDeleteProjectDirectly}
                 renderTimeFilterControls={renderTimeFilterControls}
@@ -3519,6 +3531,20 @@ export default function DashboardPage() {
           </div>
         </main>
       </div>
+
+      {/* Admin-Grade Add Project Modal */}
+      {isAddProjectModalOpen && (
+        <AddProjectModal
+          isOpen={isAddProjectModalOpen}
+          onClose={() => setIsAddProjectModalOpen(false)}
+          clients={clients || []}
+          pricingRules={pricingRules || []}
+          commissionRules={commissionRules || []}
+          users={users || []}
+          existingProjects={projects || []}
+          onProjectCreated={handleProjectCreated}
+        />
+      )}
 
       {/* Edit Project Modal */}
       {isEditProjectModalOpen && editingProject && (

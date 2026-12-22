@@ -35,12 +35,17 @@ import {
   formatScopeTitleCase
 } from '@/src/lib/projectUtils';
 import EditProjectModal from './EditProjectModal';
+import AddProjectModal from './AddProjectModal';
 
 export interface ProjectsDirectoryProps {
   projects: any[];
   clients: any[];
   users: any[];
   invoices?: any[];
+  pricingRules?: any[];
+  commissionRules?: any[];
+  onOpenAddProject?: () => void;
+  onProjectCreated?: (newProject: any) => Promise<void> | void;
   onUpdateProject?: (updatedProject: any) => Promise<void> | void;
   onDeleteProject?: (projectId: string, projectName: string) => Promise<void> | void;
   renderTimeFilterControls?: (prefix: string) => React.ReactNode;
@@ -136,6 +141,10 @@ export default function ProjectsDirectory({
   clients = [],
   users = [],
   invoices = [],
+  pricingRules = [],
+  commissionRules = [],
+  onOpenAddProject,
+  onProjectCreated,
   onUpdateProject,
   onDeleteProject,
   renderTimeFilterControls
@@ -153,7 +162,8 @@ export default function ProjectsDirectory({
   // 20-Row Pagination
   const PAGE_SIZE = 20;
 
-  // Edit, Delete & Details Modal States
+  // Add, Edit, Delete & Details Modal States
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<any | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [detailsProject, setDetailsProject] = useState<any | null>(null);
@@ -572,6 +582,20 @@ export default function ProjectsDirectory({
 
           <div className="flex items-center gap-3">
             {renderTimeFilterControls && renderTimeFilterControls('projects-dir')}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenAddProject) {
+                  onOpenAddProject();
+                } else {
+                  setIsAddModalOpen(true);
+                }
+              }}
+              className="bg-[#D4AF37] hover:bg-[#c49f2c] text-black font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4 text-black" />
+              <span>Add Project</span>
+            </button>
           </div>
         </div>
 
@@ -1226,6 +1250,25 @@ export default function ProjectsDirectory({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Admin-Grade Add Project Modal */}
+      {isAddModalOpen && (
+        <AddProjectModal
+          isOpen={isAddModalOpen}
+          onClose={() => setIsAddModalOpen(false)}
+          clients={clients}
+          users={users}
+          pricingRules={pricingRules}
+          commissionRules={commissionRules}
+          existingProjects={projects}
+          onProjectCreated={async (newProj) => {
+            if (onProjectCreated) {
+              await onProjectCreated(newProj);
+            }
+            setIsAddModalOpen(false);
+          }}
+        />
       )}
     </div>
   );
