@@ -13,6 +13,7 @@ import {
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, ScopeDocument } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
+import { normalizeScopeForComparison, toCanonicalScopeDisplay } from '@/src/lib/projectUtils';
 import { ConfirmModal } from '@/src/components/ConfirmModal';
 import {
   Layers,
@@ -33,13 +34,13 @@ import { FALLBACK_SCOPES } from './ClientPricingMatrix';
 export const SOLARITHM_PRESET_SCOPES: ScopeDocument[] = [
   {
     id: 'pre_design',
-    name: 'PRE DESIGN',
+    name: 'PRE-DESIGN',
     hasSubServices: true,
     subServices: ['Standard', 'Complex', 'Express Tier']
   },
   {
     id: 'post_design',
-    name: 'POST DESIGN',
+    name: 'POST-DESIGN',
     hasSubServices: true,
     subServices: ['Standard Civil', 'Detailed Electrical', 'Turnkey Package']
   },
@@ -87,8 +88,13 @@ export const SOLARITHM_PRESET_SCOPES: ScopeDocument[] = [
   }
 ];
 
+export interface ReconciledScopeItem extends ScopeDocument {
+  activeRulesCount: number;
+}
+
 export function ScopeOfWorkManager() {
   const [scopes, setScopes] = useState<ScopeDocument[]>([]);
+  const [pricingRules, setPricingRules] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -113,9 +119,10 @@ export function ScopeOfWorkManager() {
       if (!snap.empty) {
         const loaded: ScopeDocument[] = snap.docs.map((d) => {
           const data = d.data();
+          const canonicalName = toCanonicalScopeDisplay(String(data.name || d.id));
           return {
             id: d.id,
-            name: String(data.name || d.id).toUpperCase(),
+            name: canonicalName,
             hasSubServices: Boolean(data.hasSubServices),
             subServices: Array.isArray(data.subServices) ? data.subServices : [],
             createdAt: data.createdAt,
@@ -132,16 +139,114 @@ export function ScopeOfWorkManager() {
     return () => unsub();
   }, []);
 
+  // Listen to /pricingRules for active rule count & sub-service reconciliation
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.PRICING_RULES),
+      (snap) => {
+        setPricingRules(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('[ScopeOfWorkManager] Pricing rules listener error:', err);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Reconcile, deduplicate, and count active rules per canonical scope
+  const reconciledScopes = useMemo<ReconciledScopeItem[]>(() => {
+    const map = new Map<string, {
+      id: string;
+      name: string;
+      subMap: Map<string, string>;
+      activeRulesCount: number;
+      createdAt?: any;
+      updatedAt?: any;
+    }>();
+
+    scopes.forEach((s) => {
+      const canonicalName = toCanonicalScopeDisplay(s.name);
+      const compKey = normalizeScopeForComparison(canonicalName);
+      if (!compKey) return;
+
+      let entry = map.get(compKey);
+      if (!entry) {
+        entry = {
+          id: s.id,
+          name: canonicalName,
+          subMap: new Map<string, string>(),
+          activeRulesCount: 0,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt
+        };
+        map.set(compKey, entry);
+      }
+
+      (s.subServices || []).forEach((sub) => {
+        const clean = String(sub || '').trim();
+        if (!clean || clean.toLowerCase() === 'standard / none') return;
+        const label = clean.toLowerCase() === 'standard' ? 'STANDARD' : clean;
+        const subKey = label.toLowerCase();
+        if (!entry!.subMap.has(subKey)) entry!.subMap.set(subKey, label);
+      });
+    });
+
+    pricingRules.forEach((rule) => {
+      const rawScope = String(rule.scope || rule.scopeOfWork || '').trim();
+      if (!rawScope) return;
+      const canonicalName = toCanonicalScopeDisplay(rawScope);
+      const compKey = normalizeScopeForComparison(canonicalName);
+      if (!compKey) return;
+
+      let entry = map.get(compKey);
+      if (!entry) {
+        entry = {
+          id: compKey.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+          name: canonicalName,
+          subMap: new Map<string, string>(),
+          activeRulesCount: 0
+        };
+        map.set(compKey, entry);
+      }
+
+      entry.activeRulesCount += 1;
+      const rawSub = String(rule.subService || '').trim();
+      const isStandard = !rawSub || rawSub.toLowerCase() === 'standard' || rawSub.toLowerCase() === 'standard / none';
+      const label = isStandard ? 'STANDARD' : rawSub;
+      const subKey = label.toLowerCase();
+      if (!entry.subMap.has(subKey)) entry.subMap.set(subKey, label);
+    });
+
+    return Array.from(map.values())
+      .map((entry) => {
+        const subs = Array.from(entry.subMap.values()).sort((a, b) => {
+          if (a.toUpperCase() === 'STANDARD') return -1;
+          if (b.toUpperCase() === 'STANDARD') return 1;
+          return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+        });
+        return {
+          id: entry.id,
+          name: entry.name,
+          subServices: subs,
+          hasSubServices: subs.length > 1,
+          activeRulesCount: entry.activeRulesCount,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  }, [scopes, pricingRules]);
+
   // Filtered scopes
   const filteredScopes = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    if (!q) return scopes;
-    return scopes.filter((s) => {
+    if (!q) return reconciledScopes;
+    return reconciledScopes.filter((s) => {
       const matchName = s.name.toLowerCase().includes(q);
       const matchSubs = s.subServices.some((sub) => sub.toLowerCase().includes(q));
       return matchName || matchSubs;
     });
-  }, [scopes, searchQuery]);
+  }, [reconciledScopes, searchQuery]);
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -181,16 +286,28 @@ export function ScopeOfWorkManager() {
   // Save Scope
   const handleSaveScope = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = modalName.trim().toUpperCase();
+    const cleanName = toCanonicalScopeDisplay(modalName);
     if (!cleanName) return;
+
+    const dedupSubsMap = new Map<string, string>();
+    if (modalHasSubServices) {
+      modalSubServices.forEach((sub) => {
+        const clean = String(sub || '').trim();
+        if (!clean) return;
+        const label = clean.toLowerCase() === 'standard' ? 'STANDARD' : clean;
+        const key = label.toLowerCase();
+        if (!dedupSubsMap.has(key)) dedupSubsMap.set(key, label);
+      });
+    }
+    const cleanSubs = Array.from(dedupSubsMap.values());
 
     try {
       setIsSaving(true);
       const scopeId = editingScope?.id || cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
       const payload = sanitizeFirestorePayload({
         name: cleanName,
-        hasSubServices: modalHasSubServices,
-        subServices: modalHasSubServices ? modalSubServices : [],
+        hasSubServices: cleanSubs.length > 1,
+        subServices: cleanSubs,
         updatedAt: serverTimestamp(),
         ...(editingScope ? {} : { createdAt: serverTimestamp() })
       });
@@ -389,9 +506,20 @@ export function ScopeOfWorkManager() {
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2C2C2C] flex items-center justify-between text-[11px] text-gray-400">
-              <span>Doc Key: <code className="text-[#D4AF37]">{scope.id}</code></span>
-              <span>{scope.hasSubServices ? 'Tiered' : 'Standard'}</span>
+            <div className="mt-4 pt-3 border-t border-gray-100 dark:border-[#2C2C2C] flex items-center justify-between gap-2 text-[11px] text-gray-400">
+              <span className="truncate">Doc Key: <code className="text-[#D4AF37]">{scope.id}</code></span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                    scope.activeRulesCount > 0
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                      : 'bg-gray-100 dark:bg-[#252525] text-gray-500 dark:text-gray-400 border-gray-200 dark:border-[#333333]'
+                  }`}
+                >
+                  Active Rules: {scope.activeRulesCount}
+                </span>
+                <span>{scope.hasSubServices ? 'Tiered' : 'Standard'}</span>
+              </div>
             </div>
           </div>
         ))}

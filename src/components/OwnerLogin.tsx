@@ -43,8 +43,11 @@ import {
   findOwnerRecordAcrossCollections, 
   mirrorOwnerToUsers,
   mirrorAccountToUsers,
-  KNOWN_OWNER_EMAILS,
-  isKnownOwnerEmail
+  isKnownOwnerEmail,
+  isRecordDeactivated,
+  isOfficialWorkEmailForRecord,
+  getOwnerPairedEmails,
+  EMPLOYEE_WORK_EMAIL_POLICY_ERROR
 } from '@/src/context/OwnerAuthContext';
 import { logAuditEvent } from '@/src/lib/masterHub';
 
@@ -77,6 +80,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
     name?: string;
     email: string;
     docId?: string;
+    source?: 'users' | 'employees' | null;
     userData?: any;
     isOwner?: boolean;
     role?: string;
@@ -94,11 +98,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
       e.preventDefault();
     }
 
-    let cleanEmail = email.trim().toLowerCase();
-    // Auto-Sanitize Pratham's Email (strictly with "e"):
-    if (cleanEmail.includes('prathamsolanki')) {
-      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
-    }
+    const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail) {
       setError('Please enter your work or registered email address.');
@@ -113,66 +113,65 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
     }
 
     // Dual-Identity Email Access Policy:
-    // 1. Executive Owners may authenticate using personal emails (jayjalpa2002@gmail.com, deepdavara23@gmail.com) or official work emails.
-    // 2. Employees must authenticate strictly using their official @solarithmdesign.com work email.
-    const isOwnerTarget = isKnownOwnerEmail(cleanEmail);
-    if (!isOwnerTarget && !cleanEmail.endsWith('@solarithmdesign.com')) {
-      let isOwnerDoc = false;
-      if (db) {
-        try {
-          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-          if (match.isOwner) {
-            isOwnerDoc = true;
-          }
-        } catch {}
-      }
-      if (!isOwnerDoc) {
-        setError('Employees must authenticate using their official @solarithmdesign.com work email address.');
-        return;
-      }
-    }
-
+    // Rule A — Employees (role !== 'owner') MUST authenticate ONLY using their Official Work Email from Employee Directory.
+    // Rule B — Verified Owners (role === 'owner' or verified owner emails) may sign in with Official Work Email OR Personal Email.
     setLoading(true);
     setError(null);
 
     try {
-      // 1. Firebase Auth sign in with alias & typo tolerance
-      let userCredential = null;
-      let effectiveEmail = cleanEmail;
-
-      // Build candidate emails to check (e.g. solanke vs solanki, .19 vs .05)
-      const candidateEmails: string[] = [cleanEmail];
-      if (cleanEmail.includes('prathamsolanke')) {
-        candidateEmails.push(
-          'prathamsolanke.19@solarithmdesign.com',
-          'prathamsolanki.19@solarithmdesign.com',
-          'prathamsolanke.05@solarithmdesign.com'
-        );
-      } else if (cleanEmail.includes('kaushilparmar')) {
-        candidateEmails.push('kaushilparmar.04@solarithmdesign.com');
-      } else if (cleanEmail.includes('sheladiyaom')) {
-        candidateEmails.push('sheladiyaom.08@solarithmdesign.com');
-      } else if (cleanEmail.includes('hastisavani')) {
-        candidateEmails.push('hastisavani.07@solarithmdesign.com');
-      }
-
-      // Check Firestore directory for the exact registered email
+      let preMatchedDirectoryRecord: any = null;
       if (db) {
         try {
-          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-          if (match.docData?.email) {
-            const regEmail = match.docData.email.toLowerCase().trim();
-            if (!candidateEmails.includes(regEmail)) {
-              candidateEmails.unshift(regEmail);
-            }
-          }
+          preMatchedDirectoryRecord = await findOwnerRecordAcrossCollections(db, cleanEmail);
         } catch {}
       }
 
-      const deduplicatedCandidates = Array.from(new Set(candidateEmails));
-      let lastAuthErr: any = null;
+      const isOwnerCandidate =
+        isKnownOwnerEmail(cleanEmail) ||
+        Boolean(preMatchedDirectoryRecord?.isOwner) ||
+        isOwnerRecord(preMatchedDirectoryRecord?.docData);
 
-      for (const candEmail of deduplicatedCandidates) {
+      if (
+        !isOwnerCandidate &&
+        preMatchedDirectoryRecord?.docData &&
+        isRecordDeactivated(preMatchedDirectoryRecord.docData)
+      ) {
+        setError('Directory record is marked inactive in /employees (Contact HR).');
+        setLoading(false);
+        return;
+      }
+
+      if (!isOwnerCandidate) {
+        const isAllowedEmployeeEmail = preMatchedDirectoryRecord?.docData
+          ? isOfficialWorkEmailForRecord(cleanEmail, preMatchedDirectoryRecord.docData)
+          : cleanEmail.endsWith('@solarithmdesign.com');
+
+        if (!isAllowedEmployeeEmail) {
+          setError(EMPLOYEE_WORK_EMAIL_POLICY_ERROR);
+          setLoading(false);
+          return;
+        }
+      }
+
+      // 1. Firebase Auth sign in: try entered email FIRST; if Owner entered Personal Email and Firebase
+      // returns auth/user-not-found, auth/invalid-credential, auth/wrong-password, or auth/user-disabled,
+      // automatically retry paired work/personal email.
+      let userCredential = null;
+      let effectiveEmail = cleanEmail;
+
+      const candidateEmails: string[] = [cleanEmail];
+      if (isOwnerCandidate) {
+        for (const paired of getOwnerPairedEmails(cleanEmail, preMatchedDirectoryRecord?.docData)) {
+          if (!candidateEmails.includes(paired)) {
+            candidateEmails.push(paired);
+          }
+        }
+      }
+
+      let lastAuthErr: any = null;
+      const attemptErrors: Array<{ email: string; code: string; err: any }> = [];
+
+      for (const candEmail of candidateEmails) {
         try {
           userCredential = await signInWithEmailAndPassword(auth, candEmail, cleanPassword);
           if (userCredential?.user) {
@@ -180,52 +179,114 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             break;
           }
         } catch (candErr: any) {
+          const errCode = String(candErr?.code || '');
           lastAuthErr = candErr;
+          attemptErrors.push({ email: candEmail, code: errCode, err: candErr });
+
+          const isRetryableCode =
+            errCode === 'auth/user-not-found' ||
+            errCode === 'auth/invalid-credential' ||
+            errCode === 'auth/wrong-password' ||
+            (isOwnerCandidate && errCode === 'auth/user-disabled');
+
+          if (!isRetryableCode) {
+            break;
+          }
         }
       }
 
       if (!userCredential?.user) {
+        if (attemptErrors.length > 0 && attemptErrors.every((a) => a.code === 'auth/user-disabled')) {
+          setError(
+            `Firebase Auth account is disabled in Firebase Console for ${attemptErrors.map((a) => a.email).join(', ')}.`
+          );
+          setLoading(false);
+          return;
+        }
+
+        if (
+          isOwnerCandidate &&
+          !cleanEmail.endsWith('@solarithmdesign.com') &&
+          (lastAuthErr?.code === 'auth/user-not-found' ||
+            lastAuthErr?.code === 'auth/invalid-credential' ||
+            lastAuthErr?.code === 'auth/wrong-password')
+        ) {
+          setError(
+            `Could not sign in with ${cleanEmail}${
+              candidateEmails.length > 1 ? ' or your paired work email' : ''
+            }. If you have not initialized your personal email in Firebase Auth yet, click 'Set / Reset Password' below to set a password directly.`
+          );
+          setLoading(false);
+          return;
+        }
         throw lastAuthErr || new Error('Authentication failed');
       }
 
       const user = userCredential.user;
 
-      // 2. Dual-collection verification check against Firestore (/users and /employees)
+      // 2. Dual-collection verification check against Firestore (/employees SSOT + /users)
       let isOwner = isKnownOwnerEmail(cleanEmail) || isKnownOwnerEmail(effectiveEmail) || isKnownOwnerEmail(user.email);
       let userProfileData: any = null;
+      let resolvedDirMatch: any = preMatchedDirectoryRecord;
 
       if (db) {
-        // Direct UID lookup in /users
-        try {
-          const userDocSnap = await getDoc(doc(db, COLLECTIONS.USERS, user.uid));
-          if (userDocSnap.exists()) {
-            const data = userDocSnap.data();
-            if (isOwnerRecord(data)) {
-              isOwner = true;
-              userProfileData = { id: userDocSnap.id, uid: user.uid, email: user.email, ...data };
-            } else {
-              userProfileData = { id: userDocSnap.id, uid: user.uid, email: user.email, ...data };
-            }
-          }
-        } catch (docErr) {
-          console.warn('[OwnerLogin] User doc lookup warning:', docErr);
+        const [directUserSnap, dirMatch] = await Promise.all([
+          getDoc(doc(db, COLLECTIONS.USERS, user.uid)).catch(() => null),
+          preMatchedDirectoryRecord?.docData
+            ? Promise.resolve(preMatchedDirectoryRecord)
+            : findOwnerRecordAcrossCollections(db, cleanEmail)
+        ]);
+        resolvedDirMatch = dirMatch;
+
+        const directData = directUserSnap && directUserSnap.exists() ? directUserSnap.data() : null;
+        const dirData = dirMatch?.docData || null;
+
+        if (
+          Boolean(dirMatch?.isOwner) ||
+          isOwnerRecord(dirData) ||
+          isOwnerRecord(directData)
+        ) {
+          isOwner = true;
         }
 
-        // Dual-collection search across /users and /employees if not yet verified
-        if (!isOwner) {
-          try {
-            const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-            if (match.isOwner && match.docData) {
-              isOwner = true;
-              userProfileData = { id: match.docId || user.uid, uid: user.uid, email: cleanEmail, ...match.docData };
-              // Auto-mirror to /users under user.uid
-              await mirrorOwnerToUsers(db, cleanEmail, match.docData, user.uid);
-            } else if (match.docData && !userProfileData) {
-              userProfileData = { id: match.docId || user.uid, uid: user.uid, email: cleanEmail, ...match.docData };
-            }
-          } catch (lookupErr) {
-            console.warn('[OwnerLogin] Dual-collection search warning:', lookupErr);
-          }
+        // Reject disabled/inactive accounts ONLY for non-owner employees
+        if (
+          !isOwner &&
+          ((dirData && isRecordDeactivated(dirData)) ||
+            (!dirData && directData && isRecordDeactivated(directData)))
+        ) {
+          await signOut(auth).catch(() => {});
+          setError('Directory record is marked inactive in /employees (Contact HR).');
+          setLoading(false);
+          return;
+        }
+
+        if (dirData && directData) {
+          userProfileData = {
+            id: dirMatch.docId || directUserSnap!.id,
+            uid: user.uid,
+            email: dirData.email || user.email || cleanEmail,
+            ...directData,
+            ...dirData
+          };
+        } else if (dirData) {
+          userProfileData = {
+            id: dirMatch.docId || user.uid,
+            uid: user.uid,
+            email: dirData.email || user.email || cleanEmail,
+            ...dirData
+          };
+        } else if (directData) {
+          userProfileData = {
+            id: directUserSnap!.id,
+            uid: user.uid,
+            email: user.email || cleanEmail,
+            ...directData
+          };
+        }
+
+        if (userProfileData && isOwnerRecord(userProfileData)) {
+          isOwner = true;
         }
       }
 
@@ -237,37 +298,40 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         return;
       }
 
-      // Employee official email domain enforcement
-      if (!isOwner) {
-        const empEmail = (user.email || cleanEmail).toLowerCase().trim();
-        if (!empEmail.endsWith('@solarithmdesign.com')) {
-          await signOut(auth).catch(() => {});
-          setError('Employees must authenticate using their official @solarithmdesign.com work email address.');
-          setLoading(false);
-          return;
-        }
+      // Employee official work email enforcement (Rule A)
+      if (!isOwner && !isOfficialWorkEmailForRecord(effectiveEmail, userProfileData)) {
+        await signOut(auth).catch(() => {});
+        setError(EMPLOYEE_WORK_EMAIL_POLICY_ERROR);
+        setLoading(false);
+        return;
       }
 
       if (isOwner) {
-        // Executive Owner Profile
         const profile: OwnerProfile = {
           uid: user.uid,
-          email: user.email || cleanEmail,
-          name: user.displayName || userProfileData?.name || 'Executive Owner',
+          email: userProfileData?.email || user.email || cleanEmail,
+          name: userProfileData?.name || user.displayName || 'Executive Owner',
           role: 'owner',
           assignedRole: 'owner',
-          ...userProfileData
+          ...userProfileData,
+          status: 'active',
+          active: true
         };
 
         if (db) {
-          try {
-            await setDoc(doc(db, COLLECTIONS.USERS, user.uid), {
-              ...profile,
-              lastLoginAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString()
-            }, { merge: true });
-          } catch (updateErr) {
-            console.warn('[OwnerLogin] Firestore user update notice:', updateErr);
+          await mirrorOwnerToUsers(db, userProfileData?.email || cleanEmail, profile, user.uid);
+          if (resolvedDirMatch?.source === 'employees' && resolvedDirMatch?.docId) {
+            await setDoc(
+              doc(db, COLLECTIONS.EMPLOYEES, resolvedDirMatch.docId),
+              {
+                status: 'active',
+                active: true,
+                updatedAt: new Date().toISOString()
+              },
+              { merge: true }
+            ).catch((empErr) => {
+              console.warn('[OwnerLogin] Owner /employees reactivation notice:', empErr);
+            });
           }
         }
 
@@ -276,19 +340,22 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         }
         onSuccess(profile);
       } else {
-        // Registered Employee Profile
         const empRole = userProfileData?.role || userProfileData?.designation || 'employee';
         const profile: OwnerProfile = {
           uid: user.uid,
           id: userProfileData?.id || user.uid,
-          email: user.email || cleanEmail,
-          name: user.displayName || userProfileData?.name || userProfileData?.employeeName || 'Solarithm Staff',
+          email: userProfileData?.email || user.email || cleanEmail,
+          name: userProfileData?.name || userProfileData?.employeeName || user.displayName || cleanEmail,
           role: empRole,
           department: userProfileData?.department || 'General',
           designation: userProfileData?.designation || 'Staff',
-          employeeId: userProfileData?.employeeId || userProfileData?.id || '',
+          employeeId: userProfileData?.employeeId || userProfileData?.empId || userProfileData?.id || '',
           ...userProfileData
         };
+
+        if (db) {
+          await mirrorAccountToUsers(db, userProfileData?.email || cleanEmail, userProfileData, user.uid);
+        }
 
         if (setAuthorizedEmployee) {
           setAuthorizedEmployee(user, profile);
@@ -309,7 +376,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
           errorMsg = 'Access temporarily restricted due to multiple failed login attempts. Please reset your password or try again later.';
           break;
         case 'auth/user-disabled':
-          errorMsg = 'This account has been deactivated. Please contact your administrator.';
+          errorMsg = `Firebase Auth account is disabled in Firebase Console for ${cleanEmail}.`;
           break;
         case 'auth/invalid-email':
           errorMsg = 'Please enter a valid work email address.';
@@ -353,36 +420,12 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
       e.preventDefault();
     }
 
-    let cleanEmail = modalEmail.trim().toLowerCase();
-    // Auto-Sanitize Pratham's Email (strictly with "e"):
-    if (cleanEmail.includes('prathamsolanki')) {
-      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
-    }
+    const cleanEmail = modalEmail.trim().toLowerCase();
     setModalEmail(cleanEmail);
 
     if (!cleanEmail) {
       setModalError('Please enter your work or registered email address.');
       return;
-    }
-
-    // Dual-Identity Access Policy:
-    // - Executive Owners may verify using personal emails (jayjalpa2002@gmail.com, deepdavara23@gmail.com) or official work emails.
-    // - Employees must verify strictly using their official @solarithmdesign.com work email.
-    const isOwnerTarget = isKnownOwnerEmail(cleanEmail);
-    if (!isOwnerTarget && !cleanEmail.endsWith('@solarithmdesign.com')) {
-      let isOwnerDoc = false;
-      if (db) {
-        try {
-          const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-          if (match.isOwner) {
-            isOwnerDoc = true;
-          }
-        } catch {}
-      }
-      if (!isOwnerDoc) {
-        setModalError('Employees must verify eligibility using their official @solarithmdesign.com work email address.');
-        return;
-      }
     }
 
     setModalLoading(true);
@@ -394,34 +437,39 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         throw new Error('Database connection is not initialized.');
       }
 
-      // Query BOTH /users and /employees collections with normalized prefix & alias tolerance
+      // Query BOTH /employees and /users collections dynamically
       const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
 
       // Eligibility Rule:
-      // If the email is completely missing from both collections, deny eligibility
-      if (!match.docData) {
-        setModalError('This email is not registered in the Solarithm employee directory. Please contact HR.');
+      // If the email is missing or deactivated in the directory, deny eligibility
+      const d = match.docData;
+      const isOwner = Boolean(match.isOwner) || isOwnerRecord(d) || isKnownOwnerEmail(cleanEmail);
+      if (!d || (!isOwner && isRecordDeactivated(d))) {
+        setModalError(
+          d && !isOwner && isRecordDeactivated(d)
+            ? 'Directory record is marked inactive in /employees (Contact HR).'
+            : 'This email is not active in the Solarithm employee directory. Please contact HR.'
+        );
         setModalLoading(false);
         return;
       }
 
-      const d = match.docData;
-      const isOwner = match.isOwner || isOwnerRecord(d);
+      // Rule A: Non-owner employees may ONLY verify using their Official Work Email
+      if (!isOwner && !isOfficialWorkEmailForRecord(cleanEmail, d)) {
+        setModalError(EMPLOYEE_WORK_EMAIL_POLICY_ERROR);
+        setModalLoading(false);
+        return;
+      }
+
       const authenticRole = isOwner
         ? 'owner'
         : (d.role || d.assignedRole || d.designation || 'employee').toString().toLowerCase().trim();
-
-      // Mirror account into /users while strictly preserving their authentic role
-      if (isOwner) {
-        await mirrorOwnerToUsers(db, cleanEmail, d);
-      } else {
-        await mirrorAccountToUsers(db, cleanEmail, d);
-      }
 
       setVerifiedAccountData({
         name: d.name || d.employeeName || d.displayName || (isOwner ? 'Executive Owner' : 'Solarithm Staff'),
         email: cleanEmail,
         docId: match.docId || undefined,
+        source: match.source,
         userData: d,
         isOwner,
         role: authenticRole,
@@ -464,10 +512,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
       return;
     }
 
-    let cleanEmail = modalEmail.trim().toLowerCase();
-    if (cleanEmail.includes('prathamsolanki')) {
-      cleanEmail = cleanEmail.replace(/prathamsolanki/g, 'prathamsolanke');
-    }
+    const cleanEmail = modalEmail.trim().toLowerCase();
     setModalLoading(true);
     setModalError(null);
     setModalSuccess(null);
@@ -500,67 +545,41 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
           await updatePassword(auth.currentUser, plainPassword);
           authUser = auth.currentUser;
         } else {
-          // B) Try signing in with the user's chosen plainPassword
-          try {
-            const loginCred = await signInWithEmailAndPassword(auth, cleanEmail, plainPassword);
-            authUser = loginCred.user;
-          } catch {
-            // C) Try signing in with common initial/temporary setup credentials to take ownership and update
-            const tempCreds = ['Solarithm@2026', 'Solarithm@123', 'Solarithm2026', 'Admin@12345'];
-            for (const tmp of tempCreds) {
-              try {
-                const tmpCred = await signInWithEmailAndPassword(auth, cleanEmail, tmp);
-                if (tmpCred.user) {
-                  await updatePassword(tmpCred.user, plainPassword);
-                  authUser = tmpCred.user;
-                  break;
-                }
-              } catch {}
-            }
+          // B) Account already exists and user is not signed in as that account: dispatch reset email directly
+          await sendPasswordResetEmail(auth, cleanEmail);
+          const existingUid = verifiedAccountData?.userData?.authUid || verifiedAccountData?.userData?.uid;
+          if (db && existingUid && !String(existingUid).includes('@')) {
+            await setDoc(doc(db, COLLECTIONS.USERS, existingUid), {
+              passwordResetRequestedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            }, { merge: true });
           }
-
-          // D) If still not authenticated, dispatch a real password reset link
-          if (!authUser) {
-            await sendPasswordResetEmail(auth, cleanEmail);
-            const docId = verifiedAccountData?.docId || cleanEmail.replace(/[^a-zA-Z0-9_]/g, '_');
-            if (db) {
-              await setDoc(doc(db, COLLECTIONS.USERS, docId), {
-                role: authenticRole,
-                assignedRole: authenticRole,
-                systemRole: authenticRole,
-                email: cleanEmail,
-                status: 'active',
-                passwordResetRequestedAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString()
-              }, { merge: true });
-            }
-            await logAuditEvent({
-              action: isOwner ? 'OWNER_PASSWORD_RESET_DISPATCHED' : 'EMPLOYEE_PASSWORD_RESET_DISPATCHED',
-              target: cleanEmail,
-              details: { role: authenticRole, source: 'account_login_modal' }
-            });
-            setModalStep('reset_dispatched');
-            setModalSuccess(
-              `Your account exists in Auth. A real reset link has been dispatched to your verified inbox (${cleanEmail}). Please check your inbox (and spam folder), click the link to reset your password, then return here to sign in.`
-            );
-            setModalLoading(false);
-            return;
-          }
+          await logAuditEvent({
+            action: isOwner ? 'OWNER_PASSWORD_RESET_DISPATCHED' : 'EMPLOYEE_PASSWORD_RESET_DISPATCHED',
+            target: cleanEmail,
+            details: { role: authenticRole, source: 'account_login_modal' }
+          });
+          setModalStep('reset_dispatched');
+          setModalSuccess(
+            `Your account exists in Auth. A real reset link has been dispatched to your verified inbox (${cleanEmail}). Please check your inbox (and spam folder), click the link to reset your password, then return here to sign in.`
+          );
+          setModalLoading(false);
+          return;
         }
       }
 
-      // 3. User created or updated directly: sync Firestore records with passwordActivatedAt
+      // 3. User created or updated directly: sync auth link & password activation without overwriting HR fields
       if (authUser) {
         const docId = verifiedAccountData?.docId || authUser.uid;
         const empId = verifiedAccountData?.employeeId || verifiedAccountData?.userData?.employeeId || verifiedAccountData?.userData?.empId || verifiedAccountData?.userData?.id || '';
         const now = new Date().toISOString();
-        
+
         const accountPayload = {
           ...(verifiedAccountData?.userData || {}),
           uid: authUser.uid,
           authUid: authUser.uid,
-          email: cleanEmail,
-          name: verifiedAccountData?.name || verifiedAccountData?.userData?.name || authUser.displayName || (isOwner ? 'Executive Owner' : 'Solarithm Staff'),
+          email: verifiedAccountData?.userData?.email || cleanEmail,
+          name: verifiedAccountData?.name || verifiedAccountData?.userData?.name || authUser.displayName || cleanEmail,
           role: authenticRole,
           assignedRole: authenticRole,
           systemRole: authenticRole,
@@ -574,29 +593,31 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         };
 
         if (db) {
-          // Save to /users/{authUser.uid}
-          await setDoc(doc(db, COLLECTIONS.USERS, authUser.uid), accountPayload, { merge: true });
-          if (docId !== authUser.uid) {
-            await setDoc(doc(db, COLLECTIONS.USERS, docId), accountPayload, { merge: true });
+          if (isOwner) {
+            await mirrorOwnerToUsers(db, verifiedAccountData?.userData?.email || cleanEmail, accountPayload, authUser.uid);
+          } else {
+            await mirrorAccountToUsers(db, verifiedAccountData?.userData?.email || cleanEmail, accountPayload, authUser.uid);
           }
-          // Sync with /employees/{empId} if employee ID exists
-          if (empId) {
+          await setDoc(doc(db, COLLECTIONS.USERS, authUser.uid), {
+            uid: authUser.uid,
+            authUid: authUser.uid,
+            passwordActivatedAt: now,
+            passwordUpdatedAt: now,
+            updatedAt: now
+          }, { merge: true });
+
+          // Link Auth UID & activation timestamp on existing /employees/{docId} without mutating HR profile fields
+          if (verifiedAccountData?.source === 'employees' && verifiedAccountData?.docId) {
             try {
-              await setDoc(doc(db, COLLECTIONS.EMPLOYEES, empId), {
+              await setDoc(doc(db, COLLECTIONS.EMPLOYEES, verifiedAccountData.docId), {
                 authUid: authUser.uid,
                 uid: authUser.uid,
-                email: cleanEmail,
                 passwordActivatedAt: now,
                 updatedAt: now
               }, { merge: true });
             } catch (empErr) {
               console.warn('[OwnerLogin] Sync to /employees notice:', empErr);
             }
-          }
-          if (isOwner) {
-            await mirrorOwnerToUsers(db, cleanEmail, accountPayload, authUser.uid);
-          } else {
-            await mirrorAccountToUsers(db, cleanEmail, accountPayload, authUser.uid);
           }
         }
 
@@ -659,15 +680,25 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
     try {
       if (db) {
         const match = await findOwnerRecordAcrossCollections(db, cleanEmail);
-        if (!match.docData) {
-          setModalError('This email is not registered in the Solarithm employee directory. Please contact HR.');
+        const isOwner = Boolean(match.isOwner) || isOwnerRecord(match.docData) || isKnownOwnerEmail(cleanEmail);
+        if (!match.docData || (!isOwner && isRecordDeactivated(match.docData))) {
+          setModalError(
+            match.docData && !isOwner && isRecordDeactivated(match.docData)
+              ? 'Directory record is marked inactive in /employees (Contact HR).'
+              : 'This email is not registered or active in the Solarithm employee directory. Please contact HR.'
+          );
           setModalLoading(false);
           return;
         }
-        if (match.isOwner) {
-          await mirrorOwnerToUsers(db, cleanEmail, match.docData);
+        if (!isOwner && !isOfficialWorkEmailForRecord(cleanEmail, match.docData)) {
+          setModalError(EMPLOYEE_WORK_EMAIL_POLICY_ERROR);
+          setModalLoading(false);
+          return;
+        }
+        if (isOwner) {
+          await mirrorOwnerToUsers(db, match.docData?.email || cleanEmail, match.docData);
         } else {
-          await mirrorAccountToUsers(db, cleanEmail, match.docData);
+          await mirrorAccountToUsers(db, match.docData?.email || cleanEmail, match.docData);
         }
       }
 
@@ -709,7 +740,7 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
         <form id="owner-login-form" onSubmit={handleLogin} noValidate className="space-y-4">
           <div>
             <label htmlFor="owner-email-input" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5 uppercase tracking-wider">
-              Work Email Address
+              Work Email (or Owner Personal Email)
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -884,12 +915,12 @@ export default function OwnerLogin({ onSuccess, externalError, externalNotice }:
             {modalStep === 'verify' && (
               <form onSubmit={handleVerifyAccountEmail} className="space-y-4">
                 <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                  Enter your registered Solarithm work email. We will verify your account in the company directory before enabling password initialization.
+                  Enter your Official Work Email (or registered Owner Personal Email). We will verify your account in the Employee Directory before enabling password setup.
                 </p>
 
                 <div>
                   <label htmlFor="modal-owner-email" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5 uppercase tracking-wider">
-                    Company Work Email
+                    Official Work Email (or Owner Email)
                   </label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">

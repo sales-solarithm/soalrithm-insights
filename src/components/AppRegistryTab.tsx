@@ -17,6 +17,8 @@ import { COLLECTIONS, AppDocument } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
 import ConfirmModal from '@/src/components/ConfirmModal';
 import { useDataCache } from '@/src/components/DataCacheContext';
+import SearchableSelect from '@/src/components/SearchableSelect';
+import { parseSafeDate } from '@/src/lib/projectUtils';
 import * as XLSX from 'xlsx';
 import {
   Layers,
@@ -77,6 +79,73 @@ const CATEGORY_PRESETS = [
   'Executive & Admin',
   'General'
 ];
+
+function toSafeIsoDate(val: any, fallbackToNow = false): string {
+  try {
+    const parsed = parseSafeDate(val);
+    if (parsed && !isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+    if (typeof val === 'string' && val.trim()) {
+      const d = new Date(val.trim());
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  } catch {
+    // Ignore parse failure
+  }
+  return fallbackToNow ? new Date().toISOString() : '';
+}
+
+function coerceStringArray(val: any, fallback: string[] = []): string[] {
+  if (Array.isArray(val)) {
+    const cleaned = val.map((item) => String(item ?? '').trim()).filter(Boolean);
+    return Array.from(new Set(cleaned));
+  }
+  if (typeof val === 'string') {
+    const cleaned = val
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return cleaned.length > 0 ? Array.from(new Set(cleaned)) : [...fallback];
+  }
+  return [...fallback];
+}
+
+function resolveAppIconComponent(iconName: any): React.ElementType {
+  const key = String(iconName ?? 'Layers').trim();
+  if (key && Object.prototype.hasOwnProperty.call(ICON_PRESETS, key)) {
+    return ICON_PRESETS[key];
+  }
+  return Layers;
+}
+
+function normalizeAppDoc(raw: any, docId?: string): AppDocument {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const fallbackId = String(docId ?? source.id ?? source.appId ?? '').trim() || `app-${Date.now()}`;
+  const resolvedAppId = String(source.appId ?? docId ?? source.id ?? fallbackId).trim() || fallbackId;
+  const rawIcon = String(source.icon ?? 'Layers').trim();
+  const safeIcon = Object.prototype.hasOwnProperty.call(ICON_PRESETS, rawIcon) ? rawIcon : 'Layers';
+  const createdAt = toSafeIsoDate(source.createdAt, true);
+  const updatedAt = source.updatedAt !== undefined && source.updatedAt !== null
+    ? toSafeIsoDate(source.updatedAt, false)
+    : '';
+
+  return {
+    ...source,
+    id: String(docId ?? source.id ?? resolvedAppId).trim() || resolvedAppId,
+    appName: String(source.appName ?? source.name ?? resolvedAppId).trim() || resolvedAppId,
+    appId: resolvedAppId,
+    url: String(source.url ?? '').trim(),
+    description: String(source.description ?? ''),
+    status: String(source.status ?? '').toLowerCase().trim() === 'inactive' ? 'inactive' : 'active',
+    allowedRoles: coerceStringArray(source.allowedRoles, []),
+    allowedEmployees: coerceStringArray(source.allowedEmployees, []),
+    category: String(source.category ?? 'General').trim() || 'General',
+    icon: safeIcon,
+    createdAt,
+    ...(updatedAt ? { updatedAt } : {})
+  };
+}
 
 const CANONICAL_SEED_APPS: Omit<AppDocument, 'id' | 'createdAt'>[] = [
   {
@@ -154,12 +223,20 @@ export default function AppRegistryTab({
     departments: cachedDepartments 
   } = useDataCache();
 
-  // Primary state
+  // Primary state (normalized safely from cachedApps or localStorage)
   const [apps, setApps] = useState<AppDocument[]>(() => {
-    if (cachedApps && cachedApps.length > 0) return cachedApps;
+    if (Array.isArray(cachedApps) && cachedApps.length > 0) {
+      return cachedApps.filter(Boolean).map((item) => normalizeAppDoc(item));
+    }
     try {
       const local = localStorage.getItem('solarithm_registered_apps');
-      return local ? JSON.parse(local) : [];
+      if (local) {
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(Boolean).map((item) => normalizeAppDoc(item));
+        }
+      }
+      return [];
     } catch {
       return [];
     }
@@ -174,17 +251,34 @@ export default function AppRegistryTab({
   // Internal merged employee list if external not passed
   const [internalEmployees, setInternalEmployees] = useState<any[]>([]);
   const employeesList = useMemo(() => {
-    if (externalUsers && externalUsers.length > 0) return externalUsers;
-    if (cachedEmployees && cachedEmployees.length > 0) return cachedEmployees;
-    return internalEmployees;
+    const rawList =
+      Array.isArray(externalUsers) && externalUsers.length > 0
+        ? externalUsers
+        : Array.isArray(cachedEmployees) && cachedEmployees.length > 0
+          ? cachedEmployees
+          : internalEmployees;
+    return Array.isArray(rawList) ? rawList.filter((emp) => emp && typeof emp === 'object') : [];
   }, [externalUsers, cachedEmployees, internalEmployees]);
 
-  // Derived departments list
-  const departmentsList = useMemo(() => {
-    if (cachedDepartments && cachedDepartments.length > 0) {
-      return cachedDepartments.map(d => d.name).filter(Boolean);
+  // Derived departments list (strict deduplicated string[])
+  const departmentsList = useMemo<string[]>(() => {
+    if (Array.isArray(cachedDepartments) && cachedDepartments.length > 0) {
+      const normalized = Array.from(
+        new Set(
+          cachedDepartments
+            .map((d: any) => String(typeof d === 'string' ? d : (d?.name ?? '')).trim())
+            .filter(Boolean)
+        )
+      );
+      if (normalized.length > 0) return normalized;
     }
-    const fromEmps = Array.from(new Set(employeesList.map(e => e.department).filter(Boolean)));
+    const fromEmps = Array.from(
+      new Set(
+        employeesList
+          .map((e: any) => String(e?.department ?? '').trim())
+          .filter(Boolean)
+      )
+    );
     return fromEmps.length > 0 ? fromEmps : [
       'Solar Design & Engineering',
       'Sales & Business Development',
@@ -249,23 +343,9 @@ export default function AppRegistryTab({
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = onSnapshot(collection(db, COLLECTIONS.APPS), (snapshot) => {
-        const loadedApps: AppDocument[] = snapshot.docs.map(docSnap => {
-          const data = docSnap.data();
-          return {
-            id: docSnap.id,
-            appName: data.appName || data.name || docSnap.id,
-            appId: data.appId || docSnap.id,
-            url: data.url || '',
-            description: data.description || '',
-            status: data.status === 'inactive' ? 'inactive' : 'active',
-            allowedRoles: Array.isArray(data.allowedRoles) ? data.allowedRoles : [],
-            allowedEmployees: Array.isArray(data.allowedEmployees) ? data.allowedEmployees : [],
-            category: data.category || 'General',
-            icon: data.icon || 'Layers',
-            createdAt: data.createdAt ? (typeof data.createdAt === 'string' ? data.createdAt : new Date(data.createdAt.seconds * 1000).toISOString()) : new Date().toISOString(),
-            updatedAt: data.updatedAt ? (typeof data.updatedAt === 'string' ? data.updatedAt : new Date(data.updatedAt.seconds * 1000).toISOString()) : undefined
-          };
-        });
+        const loadedApps: AppDocument[] = snapshot.docs.map((docSnap) =>
+          normalizeAppDoc(docSnap.data(), docSnap.id)
+        );
 
         setApps(loadedApps);
         setCachedApps(loadedApps);
@@ -282,8 +362,11 @@ export default function AppRegistryTab({
           const local = localStorage.getItem('solarithm_registered_apps');
           if (local) {
             const parsed = JSON.parse(local);
-            setApps(parsed);
-            setCachedApps(parsed);
+            if (Array.isArray(parsed)) {
+              const normalized = parsed.filter(Boolean).map((item) => normalizeAppDoc(item));
+              setApps(normalized);
+              setCachedApps(normalized);
+            }
           }
         } catch {
           // ignore
@@ -313,12 +396,13 @@ export default function AppRegistryTab({
     const syncEmps = () => {
       const mergedMap = new Map<string, any>();
       Object.values(usersMap).forEach((u: any) => {
-        const key = (u.email || u.id || '').toLowerCase().trim();
+        const key = String(u?.email || u?.id || '').toLowerCase().trim();
         if (key) mergedMap.set(key, u);
       });
       Object.values(empsMap).forEach((emp: any) => {
-        const emailKey = (emp.email || '').toLowerCase().trim();
-        const targetKey = emailKey && mergedMap.has(emailKey) ? emailKey : (emp.id || '').toLowerCase().trim() || emailKey;
+        const emailKey = String(emp?.email || '').toLowerCase().trim();
+        const idKey = String(emp?.id || '').toLowerCase().trim();
+        const targetKey = emailKey && mergedMap.has(emailKey) ? emailKey : (idKey || emailKey);
         const existing = mergedMap.get(targetKey) || {};
         mergedMap.set(targetKey, { ...existing, ...emp });
       });
@@ -374,15 +458,16 @@ export default function AppRegistryTab({
 
   // Open Edit App Modal
   const handleOpenEditApp = (app: AppDocument) => {
-    setEditingApp(app);
-    setFormAppName(app.appName);
-    setFormAppId(app.appId || app.id);
-    setFormUrl(app.url);
-    setFormDescription(app.description || '');
-    setFormCategory(app.category || 'General');
-    setFormIcon(app.icon || 'Layers');
-    setFormStatus(app.status);
-    setFormAllowedRoles(app.allowedRoles || ['admin']);
+    const normalized = normalizeAppDoc(app);
+    setEditingApp(normalized);
+    setFormAppName(normalized.appName);
+    setFormAppId(normalized.appId || normalized.id);
+    setFormUrl(normalized.url);
+    setFormDescription(normalized.description || '');
+    setFormCategory(normalized.category || 'General');
+    setFormIcon(normalized.icon || 'Layers');
+    setFormStatus(normalized.status);
+    setFormAllowedRoles(normalized.allowedRoles.length > 0 ? normalized.allowedRoles : ['admin']);
     setIsAppIdManuallyEdited(true);
     setIsAppModalOpen(true);
   };
@@ -501,8 +586,9 @@ export default function AppRegistryTab({
 
   // Open "Manage App Access" Modal
   const handleOpenAccessModal = (app: AppDocument) => {
-    setActiveAccessApp(app);
-    setSelectedAllowedEmployees(app.allowedEmployees || []);
+    const normalized = normalizeAppDoc(app);
+    setActiveAccessApp(normalized);
+    setSelectedAllowedEmployees(coerceStringArray(normalized.allowedEmployees, []));
     setAccessDeptFilter('all');
     setAccessSearch('');
     setIsAccessModalOpen(true);
@@ -521,30 +607,37 @@ export default function AppRegistryTab({
 
   // Filtered employees for Manage Access Modal
   const filteredAccessEmployees = useMemo(() => {
-    const q = accessSearch.toLowerCase().trim();
+    const q = String(accessSearch ?? '').toLowerCase().trim();
+    const deptFilterLower = String(accessDeptFilter ?? 'all').toLowerCase().trim();
     return employeesList.filter(emp => {
       // Dept filter
-      if (accessDeptFilter !== 'all') {
-        const empDept = emp.department || '';
-        if (empDept.toLowerCase() !== accessDeptFilter.toLowerCase()) return false;
+      if (deptFilterLower !== 'all') {
+        const empDept = String(emp?.department ?? '').toLowerCase().trim();
+        if (empDept !== deptFilterLower) return false;
       }
       // Search filter
       if (!q) return true;
-      const name = String(emp.name || '').toLowerCase();
-      const email = String(emp.email || '').toLowerCase();
-      const empId = String(emp.employeeId || emp.empId || '').toLowerCase();
+      const name = String(emp?.name ?? emp?.displayName ?? '').toLowerCase();
+      const email = String(emp?.email ?? '').toLowerCase();
+      const empId = String(emp?.employeeId ?? emp?.empId ?? '').toLowerCase();
       return name.includes(q) || email.includes(q) || empId.includes(q);
     });
   }, [employeesList, accessDeptFilter, accessSearch]);
 
   // Bulk select/deselect within filtered access list
   const handleSelectAllFilteredAccess = () => {
-    const idsToAdd = filteredAccessEmployees.map(e => e.employeeId || e.empId || e.email || e.id).filter(Boolean);
+    const idsToAdd = filteredAccessEmployees
+      .map(e => String(e?.employeeId || e?.empId || e?.email || e?.id || '').trim())
+      .filter(Boolean);
     setSelectedAllowedEmployees(prev => Array.from(new Set([...prev, ...idsToAdd])));
   };
 
   const handleDeselectAllFilteredAccess = () => {
-    const idsToRemove = new Set(filteredAccessEmployees.map(e => e.employeeId || e.empId || e.email || e.id).filter(Boolean));
+    const idsToRemove = new Set(
+      filteredAccessEmployees
+        .map(e => String(e?.employeeId || e?.empId || e?.email || e?.id || '').trim())
+        .filter(Boolean)
+    );
     setSelectedAllowedEmployees(prev => prev.filter(id => !idsToRemove.has(id)));
   };
 
@@ -651,19 +744,23 @@ export default function AppRegistryTab({
   // Export Registered Apps to Excel / CSV
   const handleExportAppsExcel = () => {
     try {
-      const exportRows = apps.map((app, idx) => ({
-        '#': idx + 1,
-        'App Name': app.appName,
-        'App ID': app.appId || app.id,
-        'Launch URL': app.url,
-        'Category': app.category || 'General',
-        'Status': (app.status || 'active').toUpperCase(),
-        'Description': app.description || '',
-        'Allowed Roles': (app.allowedRoles || []).join(', '),
-        'Personnel Authorized Count': (app.allowedEmployees || []).length,
-        'Authorized Employee IDs': (app.allowedEmployees || []).join(', '),
-        'Created At': app.createdAt || ''
-      }));
+      const exportRows = apps.map((app, idx) => {
+        const roles = coerceStringArray(app.allowedRoles, []);
+        const empIds = coerceStringArray(app.allowedEmployees, []);
+        return {
+          '#': idx + 1,
+          'App Name': String(app.appName ?? ''),
+          'App ID': String(app.appId || app.id || ''),
+          'Launch URL': String(app.url ?? ''),
+          'Category': String(app.category || 'General'),
+          'Status': String(app.status || 'active').toUpperCase(),
+          'Description': String(app.description || ''),
+          'Allowed Roles': roles.join(', '),
+          'Personnel Authorized Count': empIds.length,
+          'Authorized Employee IDs': empIds.join(', '),
+          'Created At': toSafeIsoDate(app.createdAt, false)
+        };
+      });
 
       const ws = XLSX.utils.json_to_sheet(exportRows);
       const wb = XLSX.utils.book_new();
@@ -713,19 +810,20 @@ export default function AppRegistryTab({
 
         const batch = writeBatch(db);
         parsed.forEach((item: any) => {
-          const appId = item.appId || item.id || slugify(item.appName || 'unnamed-app');
+          const normalized = normalizeAppDoc(item);
+          const appId = slugify(normalized.appId || normalized.appName || 'unnamed-app');
           const docRef = doc(db, COLLECTIONS.APPS, appId);
           batch.set(docRef, sanitizeFirestorePayload({
-            appName: item.appName || appId,
-            appId: appId,
-            url: item.url || '/',
-            description: item.description || '',
-            category: item.category || 'General',
-            icon: item.icon || 'Layers',
-            status: item.status || 'active',
-            allowedRoles: Array.isArray(item.allowedRoles) ? item.allowedRoles : ['admin'],
-            allowedEmployees: Array.isArray(item.allowedEmployees) ? item.allowedEmployees : [],
-            createdAt: item.createdAt || new Date().toISOString(),
+            appName: normalized.appName || appId,
+            appId,
+            url: normalized.url || '/',
+            description: normalized.description || '',
+            category: normalized.category || 'General',
+            icon: normalized.icon || 'Layers',
+            status: normalized.status,
+            allowedRoles: normalized.allowedRoles.length > 0 ? normalized.allowedRoles : ['admin'],
+            allowedEmployees: normalized.allowedEmployees,
+            createdAt: toSafeIsoDate(item?.createdAt, true),
             updatedAt: new Date().toISOString(),
             updatedTimestamp: serverTimestamp()
           }), { merge: true });
@@ -746,24 +844,26 @@ export default function AppRegistryTab({
 
         const batch = writeBatch(db);
         rawJson.forEach((row: any) => {
-          const appName = row['App Name'] || row.appName || row['Name'] || '';
+          const appName = String(row['App Name'] || row.appName || row['Name'] || '').trim();
           if (!appName) return;
-          const appId = slugify(row['App ID'] || row.appId || appName);
+          const appId = slugify(String(row['App ID'] || row.appId || appName));
           const docRef = doc(db, COLLECTIONS.APPS, appId);
 
-          const allowedEmployeesRaw = row['Authorized Employee IDs'] || row.allowedEmployees || '';
-          const allowedEmployees = typeof allowedEmployeesRaw === 'string'
-            ? allowedEmployeesRaw.split(',').map((s: string) => s.trim()).filter(Boolean)
-            : Array.isArray(allowedEmployeesRaw) ? allowedEmployeesRaw : [];
+          const allowedEmployees = coerceStringArray(
+            row['Authorized Employee IDs'] ?? row.allowedEmployees,
+            []
+          );
+          const rawIcon = String(row['Icon'] || row.icon || 'Layers').trim();
+          const safeIcon = Object.prototype.hasOwnProperty.call(ICON_PRESETS, rawIcon) ? rawIcon : 'Layers';
 
           batch.set(docRef, sanitizeFirestorePayload({
             appName,
             appId,
-            url: row['Launch URL'] || row.url || '/',
-            description: row['Description'] || row.description || '',
-            category: row['Category'] || row.category || 'General',
-            icon: row['Icon'] || row.icon || 'Layers',
-            status: (row['Status'] || row.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active',
+            url: String(row['Launch URL'] || row.url || '/').trim() || '/',
+            description: String(row['Description'] || row.description || ''),
+            category: String(row['Category'] || row.category || 'General').trim() || 'General',
+            icon: safeIcon,
+            status: String(row['Status'] || row.status || 'active').toLowerCase().trim() === 'inactive' ? 'inactive' : 'active',
             allowedRoles: ['admin'],
             allowedEmployees,
             createdAt: new Date().toISOString(),
@@ -815,12 +915,13 @@ export default function AppRegistryTab({
 
   // Filtered Apps list
   const filteredApps = useMemo(() => {
-    const q = searchTerm.toLowerCase().trim();
+    const q = String(searchTerm ?? '').toLowerCase().trim();
+    const catFilterLower = String(categoryFilter ?? 'all').toLowerCase().trim();
     return apps.filter(app => {
       // Status filter
       if (statusFilter !== 'all' && app.status !== statusFilter) return false;
       // Category filter
-      if (categoryFilter !== 'all' && (app.category || 'General').toLowerCase() !== categoryFilter.toLowerCase()) return false;
+      if (catFilterLower !== 'all' && String(app.category || 'General').toLowerCase().trim() !== catFilterLower) return false;
       // Search term
       if (!q) return true;
       const name = String(app.appName || '').toLowerCase();
@@ -838,7 +939,9 @@ export default function AppRegistryTab({
     const active = apps.filter(a => a.status === 'active').length;
     const inactive = total - active;
     const allAssignedIds = new Set<string>();
-    apps.forEach(a => (a.allowedEmployees || []).forEach(id => allAssignedIds.add(id)));
+    apps.forEach(a => {
+      coerceStringArray(a?.allowedEmployees, []).forEach(id => allAssignedIds.add(id));
+    });
     return {
       total,
       active,
@@ -1002,27 +1105,33 @@ export default function AppRegistryTab({
 
         <div className="flex items-center space-x-2">
           {/* Status Filter */}
-          <select
+          <SearchableSelect
+            compact
+            className="w-36"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
-            className="bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-2 text-xs text-gray-700 dark:text-gray-300 focus:outline-none focus:border-[#D4AF37] transition-colors"
-          >
-            <option value="all">All Statuses</option>
-            <option value="active">Active Only</option>
-            <option value="inactive">Inactive Only</option>
-          </select>
+            onChange={(val) => setStatusFilter(val as any)}
+            options={[
+              { value: 'all', label: 'All Statuses' },
+              { value: 'active', label: 'Active Only' },
+              { value: 'inactive', label: 'Inactive Only' }
+            ]}
+            placeholder="All Statuses"
+            searchPlaceholder="Search status..."
+          />
 
           {/* Category Filter */}
-          <select
+          <SearchableSelect
+            compact
+            className="w-44"
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-2 text-xs text-gray-700 dark:text-gray-300 focus:outline-none focus:border-[#D4AF37] transition-colors"
-          >
-            <option value="all">All Categories</option>
-            {CATEGORY_PRESETS.map(cat => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
+            onChange={setCategoryFilter}
+            options={[
+              { value: 'all', label: 'All Categories' },
+              ...CATEGORY_PRESETS.map((cat) => ({ value: cat, label: cat }))
+            ]}
+            placeholder="All Categories"
+            searchPlaceholder="Search category..."
+          />
         </div>
       </div>
 
@@ -1068,8 +1177,10 @@ export default function AppRegistryTab({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredApps.map((app) => {
-            const IconComponent = ICON_PRESETS[app.icon || 'Layers'] || Layers;
-            const allowedCount = (app.allowedEmployees || []).length;
+            const IconComponent = resolveAppIconComponent(app.icon);
+            const allowedRoles = coerceStringArray(app.allowedRoles, ['admin']);
+            const allowedEmployees = coerceStringArray(app.allowedEmployees, []);
+            const allowedCount = allowedEmployees.length;
             const isActive = app.status === 'active';
 
             return (
@@ -1136,7 +1247,7 @@ export default function AppRegistryTab({
                       <Shield className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
                       <span>Roles:</span>
                       <span className="text-gray-700 dark:text-gray-300 font-mono">
-                        {(app.allowedRoles || ['admin']).join(', ')}
+                        {(allowedRoles.length > 0 ? allowedRoles : ['admin']).join(', ')}
                       </span>
                     </div>
 
@@ -1273,29 +1384,29 @@ export default function AppRegistryTab({
                     <label className="block text-[11px] font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
                       Category
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formCategory}
-                      onChange={(e) => setFormCategory(e.target.value)}
-                      className="w-full bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37] transition-colors"
-                    >
-                      {CATEGORY_PRESETS.map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
+                      onChange={setFormCategory}
+                      options={CATEGORY_PRESETS.map((cat) => ({ value: cat, label: cat }))}
+                      placeholder="Select category..."
+                      searchPlaceholder="Search category..."
+                    />
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
                       Launcher Status
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formStatus}
-                      onChange={(e) => setFormStatus(e.target.value as any)}
-                      className="w-full bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37] transition-colors"
-                    >
-                      <option value="active">Active (Available)</option>
-                      <option value="inactive">Inactive (Disabled)</option>
-                    </select>
+                      onChange={(val) => setFormStatus(val as any)}
+                      options={[
+                        { value: 'active', label: 'Active (Available)' },
+                        { value: 'inactive', label: 'Inactive (Disabled)' }
+                      ]}
+                      placeholder="Select status..."
+                      searchPlaceholder="Search status..."
+                    />
                   </div>
                 </div>
 
@@ -1444,16 +1555,18 @@ export default function AppRegistryTab({
                 </div>
 
                 <div className="flex items-center space-x-2">
-                  <select
+                  <SearchableSelect
+                    compact
+                    className="flex-1"
                     value={accessDeptFilter}
-                    onChange={(e) => setAccessDeptFilter(e.target.value)}
-                    className="flex-1 bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-2.5 py-1.5 text-xs text-gray-700 dark:text-gray-300 focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="all">All Departments ({employeesList.length})</option>
-                    {departmentsList.map(dept => (
-                      <option key={dept} value={dept}>{dept}</option>
-                    ))}
-                  </select>
+                    onChange={setAccessDeptFilter}
+                    options={[
+                      { value: 'all', label: `All Departments (${employeesList.length})` },
+                      ...departmentsList.map((dept) => ({ value: dept, label: dept }))
+                    ]}
+                    placeholder="All Departments"
+                    searchPlaceholder="Search department..."
+                  />
 
                   <button
                     type="button"
@@ -1480,23 +1593,24 @@ export default function AppRegistryTab({
                   No personnel found matching the filter criteria.
                 </div>
               ) : (
-                filteredAccessEmployees.map((emp) => {
-                  const empIdentifier = emp.employeeId || emp.empId || emp.email || emp.id;
+                filteredAccessEmployees.map((emp, empIdx) => {
+                  const empIdentifier = String(emp?.employeeId || emp?.empId || emp?.email || emp?.id || `emp-${empIdx}`).trim();
                   const isGranted = selectedAllowedEmployees.includes(empIdentifier);
-                  const empName = emp.name || emp.displayName || 'Unnamed Employee';
-                  const empDept = emp.department || 'General';
-                  const empDesignation = emp.designation || emp.role || 'Staff';
+                  const empName = String(emp?.name || emp?.displayName || 'Unnamed Employee').trim() || 'Unnamed Employee';
+                  const empDept = String(emp?.department || 'General').trim() || 'General';
+                  const empDesignation = String(emp?.designation || emp?.role || 'Staff').trim() || 'Staff';
+                  const empInitial = empName.charAt(0).toUpperCase() || '?';
 
                   return (
                     <div
-                      key={emp.id || empIdentifier}
+                      key={String(emp?.id || empIdentifier || empIdx)}
                       className="flex items-center justify-between pt-2.5 pb-1 px-2 hover:bg-gray-50 dark:hover:bg-[#1c1c20] rounded-xl transition-colors"
                     >
                       <div className="flex items-center space-x-3">
                         <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${
                           isGranted ? 'bg-[#D4AF37]/20 text-[#D4AF37] border border-[#D4AF37]/40' : 'bg-gray-100 dark:bg-[#222226] text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-[#333338]'
                         }`}>
-                          {empName.charAt(0).toUpperCase()}
+                          {empInitial}
                         </div>
                         <div>
                           <div className="flex items-center space-x-2">
@@ -1638,30 +1752,34 @@ export default function AppRegistryTab({
                   <label className="block text-[11px] font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
                     Action Type
                   </label>
-                  <select
+                  <SearchableSelect
+                    compact
                     value={assignActionType}
-                    onChange={(e) => setAssignActionType(e.target.value as any)}
-                    className="w-full bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-1.5 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="grant">Grant Access (Add Permissions)</option>
-                    <option value="revoke">Revoke Access (Remove Permissions)</option>
-                  </select>
+                    onChange={(val) => setAssignActionType(val as any)}
+                    options={[
+                      { value: 'grant', label: 'Grant Access (Add Permissions)' },
+                      { value: 'revoke', label: 'Revoke Access (Remove Permissions)' }
+                    ]}
+                    placeholder="Select action..."
+                    searchPlaceholder="Search action..."
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
                     Department Filter
                   </label>
-                  <select
+                  <SearchableSelect
+                    compact
                     value={assignDeptFilter}
-                    onChange={(e) => setAssignDeptFilter(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-[#1c1c1f] border border-gray-200 dark:border-[#2e2e33] rounded-lg px-3 py-1.5 text-xs text-gray-700 dark:text-gray-300 focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="all">All Departments</option>
-                    {departmentsList.map(dept => (
-                      <option key={dept} value={dept}>{dept}</option>
-                    ))}
-                  </select>
+                    onChange={setAssignDeptFilter}
+                    options={[
+                      { value: 'all', label: 'All Departments' },
+                      ...departmentsList.map((dept) => ({ value: dept, label: dept }))
+                    ]}
+                    placeholder="All Departments"
+                    searchPlaceholder="Search department..."
+                  />
                 </div>
               </div>
             </div>
@@ -1676,9 +1794,11 @@ export default function AppRegistryTab({
                   <button
                     type="button"
                     onClick={() => {
+                      const deptFilterLower = String(assignDeptFilter ?? 'all').toLowerCase().trim();
                       const allIds = employeesList
-                        .filter(e => assignDeptFilter === 'all' || (e.department || '').toLowerCase() === assignDeptFilter.toLowerCase())
-                        .map(e => e.employeeId || e.empId || e.email || e.id);
+                        .filter(e => deptFilterLower === 'all' || String(e?.department ?? '').toLowerCase().trim() === deptFilterLower)
+                        .map(e => String(e?.employeeId || e?.empId || e?.email || e?.id || '').trim())
+                        .filter(Boolean);
                       setAssignSelectedEmployees(allIds);
                     }}
                     className="text-[11px] text-[#D4AF37] hover:underline"
@@ -1697,14 +1817,19 @@ export default function AppRegistryTab({
               </div>
 
               {employeesList
-                .filter(e => assignDeptFilter === 'all' || (e.department || '').toLowerCase() === assignDeptFilter.toLowerCase())
-                .map(emp => {
-                  const empId = emp.employeeId || emp.empId || emp.email || emp.id;
+                .filter(e => {
+                  const deptFilterLower = String(assignDeptFilter ?? 'all').toLowerCase().trim();
+                  return deptFilterLower === 'all' || String(e?.department ?? '').toLowerCase().trim() === deptFilterLower;
+                })
+                .map((emp, empIdx) => {
+                  const empId = String(emp?.employeeId || emp?.empId || emp?.email || emp?.id || `emp-${empIdx}`).trim();
                   const isChecked = assignSelectedEmployees.includes(empId);
+                  const empDisplayName = String(emp?.name || emp?.displayName || 'Staff Member').trim() || 'Staff Member';
+                  const empDept = String(emp?.department || 'General').trim() || 'General';
 
                   return (
                     <label
-                      key={emp.id || empId}
+                      key={String(emp?.id || empId || empIdx)}
                       className="flex items-center space-x-3 p-2 rounded-xl hover:bg-gray-50 dark:hover:bg-[#1c1c20] cursor-pointer transition-colors"
                     >
                       <input
@@ -1720,9 +1845,9 @@ export default function AppRegistryTab({
                         className="rounded border-gray-300 dark:border-[#333338] bg-gray-50 dark:bg-[#1c1c1f] text-[#D4AF37] focus:ring-[#D4AF37]/30"
                       />
                       <div className="flex-1 text-xs">
-                        <span className="font-semibold text-gray-900 dark:text-white">{emp.name || emp.displayName || 'Staff Member'}</span>
+                        <span className="font-semibold text-gray-900 dark:text-white">{empDisplayName}</span>
                         <span className="text-gray-500 font-mono ml-2">({empId})</span>
-                        <div className="text-[11px] text-gray-500 dark:text-gray-400">{emp.department || 'General'}</div>
+                        <div className="text-[11px] text-gray-500 dark:text-gray-400">{empDept}</div>
                       </div>
                     </label>
                   );

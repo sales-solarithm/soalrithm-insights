@@ -206,13 +206,13 @@ export default function ProjectInspectionModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-3xl bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl overflow-hidden my-6">
+      <div className="relative w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between p-5 bg-[#181818] border-b border-[#262626]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 bg-[#181818] border-b border-[#262626]">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
+            <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
               <Shield className="w-5 h-5" />
             </div>
             <div>
@@ -224,22 +224,23 @@ export default function ProjectInspectionModal({
                   {projectNumber}
                 </span>
               </div>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-[11px] text-gray-400">
                 {projectName} • Requested by <strong className="text-gray-300">{requestedBy}</strong>
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={submitting}
-            className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
           {errorMsg && (
             <div className="flex items-center space-x-2 p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-red-300 text-xs">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -441,7 +442,7 @@ export default function ProjectInspectionModal({
         </div>
 
         {/* Modal Actions */}
-        <div className="flex items-center justify-between p-4 bg-[#181818] border-t border-[#262626]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#181818] border-t border-[#262626]">
           <button
             type="button"
             onClick={onClose}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   collection, 
   onSnapshot, 
@@ -97,22 +97,13 @@ import {
   evaluateSubscriptionCoverage,
   getEmployeeNameEnhanced,
   formatTwoPartName,
-  areIndianNamesMatching,
-  isGenericSalesEmail,
-  getClientSafeTimestamp,
-  resolveClientSalesName,
-  doesClientMatchSalesRep,
-  buildClientSalesOptions
 } from '@/src/lib/projectUtils';
 import BillingModule from '@/src/components/Billing';
 import CompanySettingsView from '@/src/components/CompanySettingsView';
 import SalaryStudio from '@/src/components/SalaryStudio';
 import WorkforceHub from '@/src/components/WorkforceHub/WorkforceHub';
 import CommercialHub from '@/src/components/CommercialHub/CommercialHub';
-import EditProjectModal from '@/src/components/EditProjectModal';
-import EditClientModal from '@/src/components/EditClientModal';
 import ProjectsDirectory from '@/src/components/ProjectsDirectory';
-import AddProjectModal from '@/src/components/AddProjectModal';
 import ApprovalsTab from '@/src/components/ApprovalsTab';
 import AppRegistryTab from '@/src/components/AppRegistryTab';
 import ClientsTab from '@/src/components/ClientsTab';
@@ -120,6 +111,8 @@ import AppLauncherTab from '@/src/components/AppLauncherTab';
 import BrandingIcon from '@/src/components/BrandingIcon';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
+import SearchableSelect from '@/src/components/SearchableSelect';
+import TabErrorBoundary from '@/src/components/TabErrorBoundary';
 
 export default function DashboardPage() {
   const { theme, toggleTheme } = useTheme();
@@ -136,6 +129,21 @@ export default function DashboardPage() {
   const [isEmployeeSidebarCollapsed, setIsEmployeeSidebarCollapsed] = useState(false);
   const [mobileEmployeeSidebarOpen, setMobileEmployeeSidebarOpen] = useState(false);
   const [commercialHubInitialSubTab, setCommercialHubInitialSubTab] = useState<string>('client-pricing');
+  const [consoleSearch, setConsoleSearch] = useState('');
+  const [isConsoleSearchOpen, setIsConsoleSearchOpen] = useState(false);
+  const [projectsQuickSearch, setProjectsQuickSearch] = useState<{ query: string; nonce: number } | null>(null);
+  const [clientsQuickSearch, setClientsQuickSearch] = useState<{ query: string; nonce: number } | null>(null);
+  const consoleSearchRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (consoleSearchRef.current && !consoleSearchRef.current.contains(event.target as Node)) {
+        setIsConsoleSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   const handleNavigateToPricing = useCallback(() => {
     setCommercialHubInitialSubTab('client-pricing');
@@ -197,196 +205,20 @@ export default function DashboardPage() {
   // Time-based filtering state
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
-
-  // Projects Directory: column-header filters, search, and pagination
-  const [projectClientFilter, setProjectClientFilter] = useState<string>('all');
-  const [projectScopeFilter, setProjectScopeFilter] = useState<string>('all');
-  const [projectStatusFilter, setProjectStatusFilter] = useState<string>('all');
-  const [projectDesignerFilter, setProjectDesignerFilter] = useState<string>('all');
-  const [projectSearchQuery, setProjectSearchQuery] = useState<string>('');
-  const [projectsDirectoryPage, setProjectsDirectoryPage] = useState<number>(1);
-  const PROJECTS_DIRECTORY_PAGE_SIZE = 15;
   const [expensePeriod, setExpensePeriod] = useState<'monthly' | 'quarterly' | 'yearly' | 'all'>('monthly');
 
-  // Pricing Rules & Clients Filter States
-  const [clientSearchTerm, setClientSearchTerm] = useState('');
-  const [clientSalesFilter, setClientSalesFilter] = useState<string>('all');
-
-  type ClientSortKey = 
-    | 'companyName' 
-    | 'contactPerson' 
-    | 'phone' 
-    | 'email' 
-    | 'city' 
-    | 'gstin' 
-    | 'salesRep' 
-    | 'pricingCategory' 
-    | 'registrationDate' 
-    | 'status';
-
-  const [clientSortKey, setClientSortKey] = useState<ClientSortKey>('registrationDate');
-  const [clientSortDirection, setClientSortDirection] = useState<'asc' | 'desc'>('desc');
-
-  const handleClientSort = (key: ClientSortKey) => {
-    if (clientSortKey === key) {
-      setClientSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
-    } else {
-      setClientSortKey(key);
-      setClientSortDirection(key === 'registrationDate' ? 'desc' : 'asc');
-    }
-  };
-
-  const formatClientRegistrationDate = (client: any): string => {
-    const ts = getClientSafeTimestamp(client) || (client?.approvedAt ? new Date(client.approvedAt).getTime() : 0);
-    if (!ts) return '—';
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return '—';
-    const day = String(d.getDate()).padStart(2, '0');
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const month = monthNames[d.getMonth()];
-    const year = d.getFullYear();
-    return `${day}-${month}-${year}`;
-  };
-
-  // Unique sales representatives for Clients Directory (clean 2-part names, deduplicated, excluding generic emails)
-  const clientSalesOptions = useMemo(() => {
-    return buildClientSalesOptions(clients, users);
-  }, [clients, users]);
-
-  // Filtered & Interactively Sorted Clients (Default: Registration Date Newest-First)
-  const displayedClients = useMemo(() => {
-    const q = clientSearchTerm.trim().toLowerCase();
-    const filtered = clients.filter((client) => {
-      // Sales filter
-      if (clientSalesFilter !== 'all') {
-        const selectedRep = clientSalesOptions.find(
-          (r) => r.name.toLowerCase() === clientSalesFilter.toLowerCase()
-        );
-        if (selectedRep) {
-          if (!doesClientMatchSalesRep(client, selectedRep.name, selectedRep.emails, users)) {
-            return false;
-          }
-        } else {
-          // Direct fallback by name or email
-          if (!doesClientMatchSalesRep(client, clientSalesFilter, [clientSalesFilter], users)) {
-            return false;
-          }
-        }
-      }
-
-      // Search term across companyName, contactPerson, city, gstin, phone, email, and sales rep
-      if (!q) return true;
-      const companyName = String(client.companyName || '').toLowerCase();
-      const contactPerson = String(client.contactPerson || '').toLowerCase();
-      const city = String(client.city || '').toLowerCase();
-      const gstin = String(client.gstin || '').toLowerCase();
-      const phone = String(client.phone || client.mobile || '').toLowerCase();
-      const email = String(client.email || '').toLowerCase();
-      const rawSales = String(client.salesPersonEmail || client.salesEmail || client.assignedSales || client.salesPersonName || '').toLowerCase();
-      const resolvedSales = resolveClientSalesName(rawSales, users).toLowerCase();
-
-      return (
-        companyName.includes(q) ||
-        contactPerson.includes(q) ||
-        city.includes(q) ||
-        gstin.includes(q) ||
-        phone.includes(q) ||
-        email.includes(q) ||
-        rawSales.includes(q) ||
-        resolvedSales.includes(q)
-      );
-    });
-
-    return filtered.sort((a, b) => {
-      let comparison = 0;
-      switch (clientSortKey) {
-        case 'registrationDate': {
-          const timeA = getClientSafeTimestamp(a) || (a.approvedAt ? new Date(a.approvedAt).getTime() : 0);
-          const timeB = getClientSafeTimestamp(b) || (b.approvedAt ? new Date(b.approvedAt).getTime() : 0);
-          comparison = timeA - timeB;
-          break;
-        }
-        case 'companyName': {
-          const nameA = String(a.companyName || '').toLowerCase();
-          const nameB = String(b.companyName || '').toLowerCase();
-          comparison = nameA.localeCompare(nameB);
-          break;
-        }
-        case 'contactPerson': {
-          const personA = String(a.contactPerson || '').toLowerCase();
-          const personB = String(b.contactPerson || '').toLowerCase();
-          comparison = personA.localeCompare(personB);
-          break;
-        }
-        case 'phone': {
-          const phoneA = String(a.phone || a.mobile || '').toLowerCase();
-          const phoneB = String(b.phone || b.mobile || '').toLowerCase();
-          comparison = phoneA.localeCompare(phoneB);
-          break;
-        }
-        case 'email': {
-          const emailA = String(a.email || '').toLowerCase();
-          const emailB = String(b.email || '').toLowerCase();
-          comparison = emailA.localeCompare(emailB);
-          break;
-        }
-        case 'city': {
-          const cityA = String(a.city || '').toLowerCase();
-          const cityB = String(b.city || '').toLowerCase();
-          comparison = cityA.localeCompare(cityB);
-          break;
-        }
-        case 'gstin': {
-          const gstinA = String(a.gstin || '').toLowerCase();
-          const gstinB = String(b.gstin || '').toLowerCase();
-          comparison = gstinA.localeCompare(gstinB);
-          break;
-        }
-        case 'salesRep': {
-          const salesA = resolveClientSalesName(a.salesPersonEmail || a.salesEmail || a.assignedSales || a.salesPersonName, users).toLowerCase();
-          const salesB = resolveClientSalesName(b.salesPersonEmail || b.salesEmail || b.assignedSales || b.salesPersonName, users).toLowerCase();
-          comparison = salesA.localeCompare(salesB);
-          break;
-        }
-        case 'pricingCategory': {
-          const catA = String(a.pricingCategory || 'T1').toLowerCase();
-          const catB = String(b.pricingCategory || 'T1').toLowerCase();
-          comparison = catA.localeCompare(catB);
-          break;
-        }
-        case 'status': {
-          const stA = String(a.status || 'Approved').toLowerCase();
-          const stB = String(b.status || 'Approved').toLowerCase();
-          comparison = stA.localeCompare(stB);
-          break;
-        }
-        default:
-          comparison = 0;
-      }
-
-      if (comparison === 0) {
-        const timeA = getClientSafeTimestamp(a) || (a.approvedAt ? new Date(a.approvedAt).getTime() : 0);
-        const timeB = getClientSafeTimestamp(b) || (b.approvedAt ? new Date(b.approvedAt).getTime() : 0);
-        if (timeB !== timeA) return timeB - timeA;
-        return String(b.id || '').localeCompare(String(a.id || ''));
-      }
-
-      return clientSortDirection === 'asc' ? comparison : -comparison;
-    });
-  }, [clients, users, clientSearchTerm, clientSalesFilter, clientSalesOptions, clientSortKey, clientSortDirection]);
-
   // Modal states
-  const [isAddProjectModalOpen, setIsAddProjectModalOpen] = useState(false);
-  const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
-  const [editingProject, setEditingProject] = useState<any>(null);
-  const [editingClient, setEditingClient] = useState<any | null>(null);
   const [projectPendingDeletion, setProjectPendingDeletion] = useState<any>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
   const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null);
 
   const handleProjectCreated = useCallback((newProject: any) => {
     if (!newProject) return;
-    setProjects((prev) => [newProject, ...prev]);
+    setProjects((prev) =>
+      newProject.id && prev.some((p) => p.id === newProject.id)
+        ? prev
+        : [newProject, ...prev]
+    );
   }, []);
 
   const handleSignOutAndReset = useCallback(async () => {
@@ -399,9 +231,6 @@ export default function DashboardPage() {
     setProposals([]);
     setInvoices([]);
     setSalaryHistory([]);
-    setEditingProject(null);
-    setIsEditProjectModalOpen(false);
-    setIsAddProjectModalOpen(false);
     setActiveTab('Overview');
     await handleSignOut();
   }, [handleSignOut]);
@@ -490,48 +319,76 @@ export default function DashboardPage() {
       let usersMap: Record<string, any> = {};
 
       const syncEmployeesAndUsers = () => {
-        const map = new Map<string, any>();
-        const employeeIdIndex = new Map<string, string>();
+        const mergedList: any[] = [];
+        const matchedUserIds = new Set<string>();
 
-        const registerEmployeeId = (record: any, mapKey: string) => {
-          const empIdRaw = record.employeeId || record.empId;
-          if (empIdRaw) {
-            const normalizedEmpId = String(empIdRaw).toLowerCase().trim();
-            if (normalizedEmpId && !employeeIdIndex.has(normalizedEmpId)) {
-              employeeIdIndex.set(normalizedEmpId, mapKey);
+        const allUsers = Object.values(usersMap);
+        const allEmployees = Object.values(employeesMap);
+
+        const getRecordEmails = (rec: any): Set<string> => {
+          const set = new Set<string>();
+          [
+            rec?.email,
+            rec?.officialWorkEmail,
+            rec?.workEmail,
+            rec?.officialEmail,
+            rec?.personalEmail,
+            rec?.personalEmailAddress,
+            rec?.authEmail
+          ].forEach((e) => {
+            if (e && typeof e === 'string' && e.trim()) {
+              set.add(e.trim().toLowerCase());
             }
-          }
+          });
+          return set;
         };
 
-        Object.values(usersMap).forEach(u => {
-          const key = (u.email || u.id || '').toLowerCase().trim();
-          if (key) {
-            map.set(key, u);
-            registerEmployeeId(u, key);
+        // 1. Start from `/employees` as the authoritative HR/profile/salary/bank/KYC SSOT
+        allEmployees.forEach((emp) => {
+          const empUid = String(emp.authUid || emp.uid || '').trim();
+          const empCode = String(emp.employeeId || emp.empId || '').trim().toLowerCase();
+          const empEmails = getRecordEmails(emp);
+
+          // Find matching `/users` doc (auth-only metadata) by authUid/uid, employeeId, or email aliases
+          const matchingUser = allUsers.find((u) => {
+            const uUid = String(u.authUid || u.uid || u.id || '').trim();
+            if (empUid && uUid && empUid === uUid) return true;
+
+            const uCode = String(u.employeeId || u.empId || '').trim().toLowerCase();
+            if (empCode && uCode && empCode === uCode) return true;
+
+            const uEmails = getRecordEmails(u);
+            for (const e of empEmails) {
+              if (uEmails.has(e)) return true;
+            }
+            return false;
+          });
+
+          if (matchingUser) {
+            matchedUserIds.add(matchingUser.id);
           }
+
+          // `/employees` fields ALWAYS take precedence over partial `/users` auth fields
+          const merged = {
+            ...(matchingUser || {}),
+            ...emp,
+            id: emp.id,
+            uid: emp.uid || emp.authUid || matchingUser?.uid || matchingUser?.authUid || undefined,
+            authUid: emp.authUid || emp.uid || matchingUser?.authUid || matchingUser?.uid || undefined
+          };
+          mergedList.push(merged);
         });
 
-        Object.values(employeesMap).forEach(emp => {
-          const emailKey = (emp.email || '').toLowerCase().trim();
-          const empIdRaw = emp.employeeId || emp.empId;
-          const normalizedEmpId = empIdRaw ? String(empIdRaw).toLowerCase().trim() : '';
-
-          let targetKey: string = emailKey && map.has(emailKey) ? emailKey : '';
-          if (!targetKey && normalizedEmpId && employeeIdIndex.has(normalizedEmpId)) {
-            targetKey = employeeIdIndex.get(normalizedEmpId) as string;
-          }
-          if (!targetKey) {
-            targetKey = emailKey || (emp.id || '').toLowerCase().trim() || `emp_${normalizedEmpId || Math.random().toString(36).slice(2)}`;
-          }
-
-          const existing = map.get(targetKey) || {};
-          const merged = { ...existing, ...emp };
-          map.set(targetKey, merged);
-          registerEmployeeId(merged, targetKey);
+        // 2. Append any orphan `/users` docs that have no `/employees` counterpart (unless inactive)
+        allUsers.forEach((u) => {
+          if (matchedUserIds.has(u.id)) return;
+          const uStatus = String(u.status || '').toLowerCase().trim();
+          if (uStatus === 'inactive' || u.active === false) return;
+          mergedList.push(u);
         });
-        const finalUsers = Array.from(map.values());
-        setUsers(finalUsers);
-        setCachedEmployees(finalUsers as any);
+
+        setUsers(mergedList);
+        setCachedEmployees(mergedList as any);
       };
 
       unsubscribeEmployees = onSnapshot(collection(db, COLLECTIONS.EMPLOYEES), (snapshot) => {
@@ -635,9 +492,34 @@ export default function DashboardPage() {
         setCachedScopes(list);
       }, (err) => console.warn("Firestore scopes listener notice:", err));
 
-      // In-Memory DataCache: Live Registered Apps Sync
+      // In-Memory DataCache: Live Registered Apps Sync (safely normalized)
       unsubscribeApps = onSnapshot(collection(db, COLLECTIONS.APPS), (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as any;
+        const list = snapshot.docs.map((docSnap) => {
+          const data: any = docSnap.data() || {};
+          const normalizeStrArr = (v: any) =>
+            Array.isArray(v)
+              ? Array.from(new Set(v.map((x) => String(x ?? '').trim()).filter(Boolean)))
+              : typeof v === 'string'
+                ? Array.from(new Set(v.split(',').map((s) => s.trim()).filter(Boolean)))
+                : [];
+          const createdDate = parseSafeDate(data.createdAt);
+          const updatedDate = parseSafeDate(data.updatedAt);
+          return {
+            ...data,
+            id: docSnap.id,
+            appName: String(data.appName ?? data.name ?? docSnap.id).trim() || docSnap.id,
+            appId: String(data.appId ?? docSnap.id).trim() || docSnap.id,
+            url: String(data.url ?? '').trim(),
+            description: String(data.description ?? ''),
+            status: String(data.status ?? '').toLowerCase().trim() === 'inactive' ? 'inactive' : 'active',
+            allowedRoles: normalizeStrArr(data.allowedRoles),
+            allowedEmployees: normalizeStrArr(data.allowedEmployees),
+            category: String(data.category ?? 'General').trim() || 'General',
+            icon: String(data.icon ?? 'Layers').trim() || 'Layers',
+            createdAt: createdDate ? createdDate.toISOString() : new Date().toISOString(),
+            ...(updatedDate ? { updatedAt: updatedDate.toISOString() } : {})
+          };
+        }) as any;
         setCachedApps(list);
       }, (err) => console.warn("Firestore apps listener notice:", err));
 
@@ -996,7 +878,7 @@ export default function DashboardPage() {
   }, [projects, clients, pricingRules, commissionRules]);
 
   const handleUpdateProject = async (overrideData?: any) => {
-    const targetProject = overrideData || editingProject;
+    const targetProject = overrideData;
     if (!targetProject || !targetProject.id) return;
     const originalProject = projects.find(p => p.id === targetProject.id) || {};
 
@@ -1152,9 +1034,6 @@ export default function DashboardPage() {
       setProjects(previousProjects);
       throw error;
     }
-    
-    setIsEditProjectModalOpen(false);
-    setEditingProject(null);
   };
 
   const handleConfirmDeleteProject = async () => {
@@ -1237,7 +1116,7 @@ export default function DashboardPage() {
     return pClients + pDesigns + pCRs + pPasswords;
   }, [clients, projects, changeRequests, passwordApprovals]);
 
-  const stats = [
+  const stats = useMemo(() => [
     { name: 'Overview', icon: LayoutGrid },
     { name: 'Billing', icon: Receipt },
     { name: 'Salary Studio', icon: Banknote },
@@ -1248,25 +1127,83 @@ export default function DashboardPage() {
     { name: 'Clients', icon: Briefcase },
     { name: 'App Registry', icon: AppWindow },
     { name: 'Approvals', icon: CheckSquare },
-  ];
+  ], []);
+
+  const consoleSearchResults = useMemo(() => {
+    const q = consoleSearch.trim().toLowerCase();
+    if (!q) return [];
+
+    const items: Array<{
+      id: string;
+      type: 'Module' | 'Project' | 'Client';
+      label: string;
+      subtitle: string;
+      onSelect: () => void;
+    }> = [];
+
+    const allNavTargets = [
+      ...stats.map((s) => s.name),
+      'Settings'
+    ];
+    allNavTargets.forEach((navName) => {
+      if (navName.toLowerCase().includes(q)) {
+        items.push({
+          id: `nav-${navName}`,
+          type: 'Module',
+          label: navName === 'Settings' ? 'Company Settings' : navName,
+          subtitle: 'Jump to workspace module',
+          onSelect: () => setActiveTab(navName)
+        });
+      }
+    });
+
+    (projects || []).forEach((p) => {
+      const pName = String(p.projectName || p.name || '').trim();
+      const pNum = String(p.projectNumber || p.projectNo || '').trim();
+      const cName = String(p.clientName || '').trim();
+      if (
+        pName.toLowerCase().includes(q) ||
+        pNum.toLowerCase().includes(q) ||
+        cName.toLowerCase().includes(q)
+      ) {
+        items.push({
+          id: `proj-${p.id || pNum || pName}`,
+          type: 'Project',
+          label: pName || pNum || 'Untitled Project',
+          subtitle: [pNum, cName].filter(Boolean).join(' · ') || 'Project Directory',
+          onSelect: () => {
+            setProjectsQuickSearch({ query: pName || pNum, nonce: Date.now() });
+            setActiveTab('Projects');
+          }
+        });
+      }
+    });
+
+    (clients || []).forEach((c) => {
+      const cName = String(c.companyName || c.name || '').trim();
+      const contact = String(c.contactPerson || c.email || '').trim();
+      if (cName.toLowerCase().includes(q) || contact.toLowerCase().includes(q)) {
+        items.push({
+          id: `client-${c.id || cName}`,
+          type: 'Client',
+          label: cName || 'Unnamed Client',
+          subtitle: [c.pricingCategory || 'Standard', contact].filter(Boolean).join(' · '),
+          onSelect: () => {
+            setClientsQuickSearch({ query: cName, nonce: Date.now() });
+            setActiveTab('Clients');
+          }
+        });
+      }
+    });
+
+    return items.slice(0, 10);
+  }, [consoleSearch, stats, projects, clients]);
 
   const getEmployeeName = useCallback((email: string | undefined | null) => {
     if (!email) return 'N/A';
     const user = users.find(u => u.email?.toLowerCase() === email?.toLowerCase());
     return user?.name || user?.displayName || email.split('@')[0];
   }, [users]);
-
-  const projectHasDesignerName = useCallback((project: any, designerName: string): boolean => {
-    if (project.designerEmail && formatIndianName(getEmployeeName(project.designerEmail)) === designerName) {
-      return true;
-    }
-    if (project.assignedScopes && typeof project.assignedScopes === 'object') {
-      return Object.values(project.assignedScopes).some(
-        (email: any) => email && formatIndianName(getEmployeeName(email)) === designerName
-      );
-    }
-    return false;
-  }, [getEmployeeName]);
 
   const getScopeDesignerSummary = useCallback((project: any): string => {
     const assignedScopes = project?.assignedScopes;
@@ -1376,100 +1313,6 @@ export default function DashboardPage() {
       return true;
     });
   }, [financialProjects, selectedMonth, selectedYear]);
-
-  const projectClientOptions = useMemo(() => {
-    const set = new Set<string>();
-    financialProjects.forEach((p) => {
-      const name = p.clientName || p.matchedClient?.companyName;
-      if (name) set.add(name);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [financialProjects]);
-
-  const projectScopeOptions = useMemo(() => {
-    const set = new Set<string>();
-    financialProjects.forEach((p) => {
-      if (p.scopeOfWork) set.add(p.scopeOfWork);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [financialProjects]);
-
-  const projectStatusOptions = useMemo(() => {
-    const set = new Set<string>();
-    financialProjects.forEach((p) => {
-      if (p.status) set.add(p.status);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [financialProjects]);
-
-  const projectDesignerOptions = useMemo(() => {
-    const set = new Set<string>();
-    financialProjects.forEach((p) => {
-      if (p.designerEmail) set.add(formatIndianName(getEmployeeName(p.designerEmail)));
-      if (p.assignedScopes && typeof p.assignedScopes === 'object') {
-        Object.values(p.assignedScopes).forEach((email: any) => {
-          if (email) set.add(formatIndianName(getEmployeeName(email)));
-        });
-      }
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [financialProjects, getEmployeeName]);
-
-  const projectsDirectoryFilteredSorted = useMemo(() => {
-    const query = projectSearchQuery.trim().toLowerCase();
-    const rows = filteredFinancialProjects.filter((project) => {
-      if (projectClientFilter !== 'all') {
-        const clientName = project.clientName || project.matchedClient?.companyName || '';
-        if (clientName !== projectClientFilter) return false;
-      }
-      if (projectScopeFilter !== 'all' && project.scopeOfWork !== projectScopeFilter) {
-        return false;
-      }
-      if (projectStatusFilter !== 'all' && project.status !== projectStatusFilter) {
-        return false;
-      }
-      if (projectDesignerFilter !== 'all' && !projectHasDesignerName(project, projectDesignerFilter)) {
-        return false;
-      }
-      if (query) {
-        const haystack = [
-          project.projectName,
-          project.clientName || project.matchedClient?.companyName,
-          project.scopeOfWork,
-          project.subService
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      return true;
-    });
-
-    return [...rows].sort((a, b) => {
-      const dA = getProjectDate(a);
-      const dB = getProjectDate(b);
-      if (!dA && !dB) return 0;
-      if (!dA) return 1;
-      if (!dB) return -1;
-      return dB.getTime() - dA.getTime();
-    });
-  }, [
-    filteredFinancialProjects,
-    projectClientFilter,
-    projectScopeFilter,
-    projectStatusFilter,
-    projectDesignerFilter,
-    projectSearchQuery,
-    projectHasDesignerName
-  ]);
-
-  const projectsDirectoryTotalPages = Math.max(1, Math.ceil(projectsDirectoryFilteredSorted.length / PROJECTS_DIRECTORY_PAGE_SIZE));
-  const projectsDirectoryPageSafe = Math.min(projectsDirectoryPage, projectsDirectoryTotalPages);
-  const projectsDirectoryPageRows = useMemo(() => {
-    const start = (projectsDirectoryPageSafe - 1) * PROJECTS_DIRECTORY_PAGE_SIZE;
-    return projectsDirectoryFilteredSorted.slice(start, start + PROJECTS_DIRECTORY_PAGE_SIZE);
-  }, [projectsDirectoryFilteredSorted, projectsDirectoryPageSafe]);
 
   const selectedMonthShortName = useMemo(() => {
     if (selectedMonth === 'all') return 'SELECTED PERIOD';
@@ -1620,7 +1463,7 @@ export default function DashboardPage() {
     let periodPayrollOverhead = 0;
     salaryHistory.forEach((rec: any) => {
       const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
-      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? 0) +
+      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? rec.earnings?.otherAllowance ?? rec.earnings?.othAllow ?? 0) +
                          safeNumber(rec.earnings?.hra ?? 0) +
                          safeNumber(rec.earnings?.conveyance ?? 0) +
                          safeNumber(rec.earnings?.da ?? 0);
@@ -1751,29 +1594,65 @@ export default function DashboardPage() {
 
   // Strictly compute expenses for the active month (project commissions + operational expenses + base payroll)
   const strictlyActiveMonthExpenses = useMemo(() => {
+    const now = new Date();
+    const fallbackYear = now.getFullYear();
+    const fallbackMonth = now.getMonth();
+
     let monthCommissions = 0;
     (financialProjects || []).forEach((proj: any) => {
       const d = parseSafeDate(getProjectDate(proj));
       if (!d) return;
       if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
-        monthCommissions += safeNumber(proj.totalExpense ?? proj.expense ?? proj.commission ?? 0);
+        const desComm = safeNumber(proj.designerCommission);
+        const salesComm = safeNumber(proj.salesCommission);
+        monthCommissions += safeNumber(proj.totalCommissionExpense ?? (desComm + salesComm));
       }
     });
 
     let monthOpExpenses = 0;
     (operationalExpenses || []).forEach((exp: any) => {
-      const d = parseSafeDate(exp.date || exp.createdAt || exp.timestamp);
-      if (!d) return;
-      if (d.getFullYear() === strictlyActiveYear && d.getMonth() === strictlyActiveMonth) {
-        monthOpExpenses += safeNumber(exp.amount ?? exp.cost ?? exp.total ?? 0);
+      const cat = String(exp.category || exp.tag || exp.type || exp.expenseCategory || '').toLowerCase();
+      const desc = String(exp.title || exp.name || exp.description || exp.notes || exp.remark || exp.note || '').toLowerCase();
+      const isCommissionOrPayout =
+        cat.includes('commission') ||
+        cat.includes('incentive') ||
+        cat.includes('invoice payout') ||
+        cat.includes('project payout') ||
+        desc.includes('commission') ||
+        desc.includes('incentive') ||
+        desc.includes('invoice payout') ||
+        desc.includes('designer commission') ||
+        desc.includes('sales commission');
+
+      if (isCommissionOrPayout) return;
+
+      const amount = safeNumber(exp.amount ?? exp.total ?? exp.value ?? exp.cost ?? 0);
+      if (amount <= 0) return;
+
+      const d = parseSafeDate(exp.date || exp.expenseDate || exp.createdAt || exp.timestamp);
+      const expYear = d ? d.getFullYear() : fallbackYear;
+      const expMonth = d ? d.getMonth() : fallbackMonth;
+      if (expYear === strictlyActiveYear && expMonth === strictlyActiveMonth) {
+        monthOpExpenses += amount;
       }
     });
 
     let monthPayroll = 0;
     (salaryHistory || []).forEach((rec: any) => {
-      const netPay = safeNumber(rec.netPayable ?? rec.netPay ?? rec.totalPay ?? rec.amount ?? 0);
-      const commDeduction = safeNumber(rec.commissionDeduction ?? rec.commissionComponent ?? 0);
-      const nonCommPayroll = Math.max(0, netPay - commDeduction);
+      const basic = safeNumber(rec.basicPay ?? rec.earnings?.basic ?? rec.baseSalary ?? rec.basicSalary);
+      const allowances = safeNumber(rec.allowances ?? rec.earnings?.allowances ?? rec.earnings?.otherAllowance ?? rec.earnings?.othAllow ?? 0) +
+                         safeNumber(rec.earnings?.hra ?? 0) +
+                         safeNumber(rec.earnings?.conveyance ?? 0) +
+                         safeNumber(rec.earnings?.da ?? 0);
+      const bonus = safeNumber(rec.bonus ?? rec.earnings?.bonus ?? 0);
+      let nonCommPayroll = basic + allowances + bonus;
+
+      if (nonCommPayroll === 0 && (rec.gross || rec.grossEarnings || rec.grossSalary || rec.netPayable || rec.net)) {
+        const gross = safeNumber(rec.gross ?? rec.grossEarnings ?? rec.grossSalary ?? rec.netPayable ?? rec.net);
+        const comm = safeNumber(rec.earnings?.incentive ?? rec.commissions ?? rec.incentive ?? 0);
+        nonCommPayroll = Math.max(0, gross - comm);
+      }
+
       if (nonCommPayroll <= 0) return;
 
       const d = parseSafeDate(rec.paymentDate || rec.date || rec.createdAt || rec.timestamp);
@@ -2207,43 +2086,41 @@ export default function DashboardPage() {
     return (
       <div className="flex flex-wrap items-center gap-2">
         {/* Month Dropdown */}
-        <div className="flex items-center space-x-1.5 bg-white dark:bg-[#121212] border border-gray-300 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF37] transition-colors shadow-xs">
+        <div className="flex items-center space-x-1.5">
           <Calendar className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-          <select
+          <SearchableSelect
+            compact
             id={`${idPrefix}-month-select`}
+            className="w-36"
             value={selectedMonth}
-            onChange={(e) => {
-              setSelectedMonth(e.target.value);
-              setProjectsDirectoryPage(1);
-            }}
-            className="bg-transparent text-xs text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 font-medium"
-          >
-            {MONTH_OPTIONS.map((m) => (
-              <option key={m.value} value={m.value} className="bg-white dark:bg-[#1E1E1E] text-gray-800 dark:text-gray-200">
-                {m.label}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedMonth}
+            options={MONTH_OPTIONS.map((m) => ({
+              value: m.value,
+              label: m.label
+            }))}
+            placeholder="All Months"
+            searchPlaceholder="Search month..."
+          />
         </div>
 
         {/* Year Dropdown */}
-        <div className="flex items-center space-x-1.5 bg-white dark:bg-[#121212] border border-gray-300 dark:border-[#333333] hover:border-[#D4AF37]/60 rounded-lg px-2.5 py-1.5 focus-within:border-[#D4AF37] transition-colors shadow-xs">
-          <select
+        <div>
+          <SearchableSelect
+            compact
             id={`${idPrefix}-year-select`}
+            className="w-28"
             value={selectedYear}
-            onChange={(e) => {
-              setSelectedYear(e.target.value);
-              setProjectsDirectoryPage(1);
-            }}
-            className="bg-transparent text-xs text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 font-medium"
-          >
-            <option value="all" className="bg-white dark:bg-[#1E1E1E] text-gray-800 dark:text-gray-200">All Years</option>
-            {availableYears.map((yr) => (
-              <option key={yr} value={String(yr)} className="bg-white dark:bg-[#1E1E1E] text-gray-800 dark:text-gray-200">
-                {yr}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedYear}
+            options={[
+              { value: 'all', label: 'All Years' },
+              ...availableYears.map((yr) => ({
+                value: String(yr),
+                label: String(yr)
+              }))
+            ]}
+            placeholder="All Years"
+            searchPlaceholder="Search year..."
+          />
         </div>
 
         {/* Active Filter Indicator & Reset */}
@@ -2253,7 +2130,6 @@ export default function DashboardPage() {
             onClick={() => {
               setSelectedMonth("all");
               setSelectedYear("all");
-              setProjectsDirectoryPage(1);
             }}
             className="flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50 dark:hover:bg-[#252525] transition-colors border border-amber-300 dark:border-amber-500/30 cursor-pointer shadow-xs"
             title={`Showing: ${selectedMonthLabel} ${selectedYear !== "all" ? selectedYear : ""}. Click to clear filter`}
@@ -2580,33 +2456,106 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center space-x-2 sm:space-x-3">
-          <div className="hidden md:block relative w-64 lg:w-80 mr-2">
+          <div ref={consoleSearchRef} className="hidden md:block relative w-64 lg:w-80 mr-2">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <Search className="h-4 w-4 text-gray-400" />
             </div>
             <input
               type="text"
-              className="block w-full pl-9 pr-3 py-1.5 border border-gray-300 dark:border-[#333333] rounded-lg text-xs bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-gray-200 placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] transition-colors"
+              value={consoleSearch}
+              onChange={(e) => {
+                setConsoleSearch(e.target.value);
+                setIsConsoleSearchOpen(true);
+              }}
+              onFocus={() => setIsConsoleSearchOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setIsConsoleSearchOpen(false);
+                } else if (e.key === 'Enter' && consoleSearchResults.length > 0) {
+                  e.preventDefault();
+                  consoleSearchResults[0].onSelect();
+                  setConsoleSearch('');
+                  setIsConsoleSearchOpen(false);
+                }
+              }}
+              className="block w-full pl-9 pr-8 py-1.5 border border-gray-300 dark:border-[#333333] rounded-lg text-xs bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-gray-200 placeholder-gray-400 focus:outline-none focus:border-[#D4AF37] transition-colors"
               placeholder="Search console..."
+              aria-label="Search modules, projects, and clients"
             />
+            {consoleSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConsoleSearch('');
+                  setIsConsoleSearchOpen(false);
+                }}
+                className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                aria-label="Clear console search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {isConsoleSearchOpen && consoleSearch.trim().length > 0 && (
+              <div className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-xl shadow-xl overflow-hidden z-50 max-h-80 overflow-y-auto">
+                {consoleSearchResults.length === 0 ? (
+                  <div className="px-3.5 py-3 text-xs text-gray-500 dark:text-gray-400">
+                    No matching modules, projects, or clients.
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-gray-100 dark:divide-[#2A2A2A]">
+                    {consoleSearchResults.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            item.onSelect();
+                            setConsoleSearch('');
+                            setIsConsoleSearchOpen(false);
+                          }}
+                          className="w-full px-3.5 py-2 text-left hover:bg-gray-50 dark:hover:bg-[#262626] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-gray-900 dark:text-white truncate">{item.label}</p>
+                            <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">{item.subtitle}</p>
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-gray-100 dark:bg-[#2C2C2C] text-gray-600 dark:text-gray-300 shrink-0">
+                            {item.type}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
           <button
             onClick={toggleTheme}
-            className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors"
+            className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-[#D4AF37] hover:bg-gray-100 dark:hover:bg-[#252525] transition-colors cursor-pointer"
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
             {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
           </button>
           <button 
             onClick={() => setActiveTab('Settings')}
-            className={`p-1.5 rounded-lg transition-colors ${activeTab === 'Settings' ? 'text-[#D4AF37] bg-[#D4AF37]/10' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525]'}`}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${activeTab === 'Settings' ? 'text-[#D4AF37] bg-[#D4AF37]/10' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525]'}`}
             title="Global Company Settings"
           >
             <Settings className="w-5 h-5" />
           </button>
-          <button className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525] relative">
+          <button
+            type="button"
+            onClick={() => setActiveTab('Approvals')}
+            className={`p-1.5 rounded-lg transition-colors relative cursor-pointer ${activeTab === 'Approvals' ? 'text-[#D4AF37] bg-[#D4AF37]/10' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#252525]'}`}
+            title={pendingApprovalsCount > 0 ? `${pendingApprovalsCount} pending approval(s) — Open Approvals Queue` : 'Approvals Queue (All Clear)'}
+            aria-label="Open Approvals Queue"
+          >
             <Bell className="w-5 h-5" />
-            <span className="absolute top-1 right-1 block h-2 w-2 rounded-full bg-[#D4AF37]"></span>
+            {pendingApprovalsCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#D4AF37] text-black text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+              </span>
+            )}
           </button>
 
           {/* Authenticated Owner Profile & Sign Out */}
@@ -3410,174 +3359,131 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {/* Other Tabs */}
-            {(activeTab === 'Approvals' || activeTab.toLowerCase() === 'approvals') && (
-              <ApprovalsTab
-                currentEmail={ownerProfile?.email || 'connect@solarithmdesign.com'}
-                currentRole={ownerProfile?.role || 'Executive Partner'}
-                clients={clients || []}
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                users={users || []}
-                pricingRules={pricingRules || []}
-                onNavigateToProjects={() => setActiveTab('Projects')}
-                onNavigateToClients={() => setActiveTab('Clients')}
-              />
-            )}
+            {/* Tab Content Container wrapped in ErrorBoundary so corrupt data in one tab never white-screens the console */}
+            <TabErrorBoundary tabName={activeTab} resetKey={activeTab}>
+              {(activeTab === 'Approvals' || activeTab.toLowerCase() === 'approvals') && (
+                <ApprovalsTab
+                  currentEmail={ownerProfile?.email || 'connect@solarithmdesign.com'}
+                  currentRole={ownerProfile?.role || 'Executive Partner'}
+                  clients={clients || []}
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  users={users || []}
+                  pricingRules={pricingRules || []}
+                  onNavigateToProjects={() => setActiveTab('Projects')}
+                  onNavigateToClients={() => setActiveTab('Clients')}
+                />
+              )}
 
-            {/* Enterprise Client Management Module */}
-            {(activeTab === 'Clients' || activeTab.toLowerCase() === 'clients') && (
-              <ClientsTab
-                clients={clients || []}
-                users={users || []}
-                proposals={proposals || []}
-                pricingRules={pricingRules || []}
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                onClientUpdated={(updatedClient) => {
-                  setClients(prev => prev.map(c => c.id === updatedClient.id ? { ...c, ...updatedClient } : c));
-                }}
-                currentEmail={executiveProfile?.email}
-                currentRole={executiveProfile?.role || 'owner'}
-              />
-            )}
+              {/* Enterprise Client Management Module */}
+              {(activeTab === 'Clients' || activeTab.toLowerCase() === 'clients') && (
+                <ClientsTab
+                  clients={clients || []}
+                  users={users || []}
+                  proposals={proposals || []}
+                  pricingRules={pricingRules || []}
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  onClientUpdated={(updatedClient) => {
+                    setClients(prev => prev.map(c => c.id === updatedClient.id ? { ...c, ...updatedClient } : c));
+                  }}
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'owner'}
+                  quickJumpSearch={clientsQuickSearch}
+                />
+              )}
 
-            {(activeTab === 'Projects' || activeTab.toLowerCase() === 'projects') && (
-              <ProjectsDirectory
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                clients={clients || []}
-                users={users || []}
-                invoices={invoices || []}
-                pricingRules={pricingRules || []}
-                commissionRules={commissionRules || []}
-                onOpenAddProject={() => setIsAddProjectModalOpen(true)}
-                onProjectCreated={handleProjectCreated}
-                onUpdateProject={handleUpdateProject}
-                onDeleteProject={handleDeleteProjectDirectly}
-                renderTimeFilterControls={renderTimeFilterControls}
-              />
-            )}
+              {(activeTab === 'Projects' || activeTab.toLowerCase() === 'projects') && (
+                <ProjectsDirectory
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  clients={clients || []}
+                  users={users || []}
+                  invoices={invoices || []}
+                  pricingRules={pricingRules || []}
+                  commissionRules={commissionRules || []}
+                  currentUser={executiveProfile}
+                  onProjectCreated={handleProjectCreated}
+                  onUpdateProject={handleUpdateProject}
+                  onDeleteProject={handleDeleteProjectDirectly}
+                  renderTimeFilterControls={renderTimeFilterControls}
+                  quickJumpSearch={projectsQuickSearch}
+                />
+              )}
 
-            {(activeTab === 'Billing' || activeTab.toLowerCase() === 'billing') && (
-              <BillingModule 
-                clients={clients || []} 
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
-                pricingRules={pricingRules || []} 
-                users={users || []} 
-              />
-            )}
+              {(activeTab === 'Billing' || activeTab.toLowerCase() === 'billing') && (
+                <BillingModule 
+                  clients={clients || []} 
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
+                  pricingRules={pricingRules || []} 
+                  users={users || []} 
+                />
+              )}
 
-            {(activeTab === 'Salary Studio' || activeTab.toLowerCase() === 'salary studio' || activeTab.toLowerCase() === 'salary') && (
-              <SalaryStudio 
-                users={users || []} 
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
-                commissionRules={commissionRules || []}
-                invoices={invoices || []}
-                clients={clients || []}
-                onNavigateToGlobalSettings={() => setActiveTab('Settings')}
-              />
-            )}
+              {(activeTab === 'Salary Studio' || activeTab.toLowerCase() === 'salary studio' || activeTab.toLowerCase() === 'salary') && (
+                <SalaryStudio 
+                  users={users || []} 
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])} 
+                  commissionRules={commissionRules || []}
+                  invoices={invoices || []}
+                  clients={clients || []}
+                  onNavigateToGlobalSettings={() => setActiveTab('Settings')}
+                />
+              )}
 
-            {(activeTab === 'Commercial Hub' || activeTab.toLowerCase() === 'commercial hub' || activeTab === 'Pricing Rules' || activeTab === 'Proposals') && (
-              <CommercialHub
-                currentEmail={executiveProfile?.email}
-                currentRole={executiveProfile?.role || 'owner'}
-                initialSubTab={commercialHubInitialSubTab}
-                pricingRules={pricingRules || []}
-                commissionRules={commissionRules || []}
-                proposals={proposals || []}
-                clients={clients || []}
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                onNavigateToBilling={() => setActiveTab('Billing')}
-                onNavigateToProjects={() => setActiveTab('Projects')}
-              />
-            )}
+              {(activeTab === 'Commercial Hub' || activeTab.toLowerCase() === 'commercial hub' || activeTab === 'Pricing Rules' || activeTab === 'Proposals') && (
+                <CommercialHub
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'owner'}
+                  initialSubTab={commercialHubInitialSubTab}
+                  pricingRules={pricingRules || []}
+                  commissionRules={commissionRules || []}
+                  proposals={proposals || []}
+                  clients={clients || []}
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  onNavigateToBilling={() => setActiveTab('Billing')}
+                  onNavigateToProjects={() => setActiveTab('Projects')}
+                />
+              )}
 
-            {/* Consolidated Workforce & Organization Hub (Employees + Departments) */}
-            {(activeTab === 'Workforce Hub' || activeTab.toLowerCase() === 'workforce hub' || activeTab === 'Employees' || activeTab.toLowerCase() === 'employees') && (
-              <WorkforceHub
-                users={users || []}
-                setUsers={setUsers}
-                clients={clients || []}
-                projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
-                onNavigateToSalaryStudio={() => setActiveTab('Salary Studio')}
-                currentEmail={executiveProfile?.email}
-                currentRole={executiveProfile?.role || 'owner'}
-              />
-            )}
+              {/* Consolidated Workforce & Organization Hub (Employees + Departments) */}
+              {(activeTab === 'Workforce Hub' || activeTab.toLowerCase() === 'workforce hub' || activeTab === 'Employees' || activeTab.toLowerCase() === 'employees') && (
+                <WorkforceHub
+                  users={users || []}
+                  setUsers={setUsers}
+                  clients={clients || []}
+                  projects={financialProjects.length > 0 ? financialProjects : (projects || [])}
+                  onNavigateToSalaryStudio={() => setActiveTab('Salary Studio')}
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'owner'}
+                />
+              )}
 
-            {/* App Launcher Satellite Portal */}
-            {(activeTab === 'App Launcher' || activeTab.toLowerCase() === 'app launcher' || activeTab.toLowerCase() === 'launcher') && (
-              <AppLauncherTab
-                currentEmail={executiveProfile?.email}
-                currentRole={executiveProfile?.role || 'owner'}
-                currentDepartment={executiveProfile?.department}
-                currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
-                onNavigateToRegistry={() => setActiveTab('App Registry')}
-                portalMode="executive"
-              />
-            )}
+              {/* App Launcher Satellite Portal */}
+              {(activeTab === 'App Launcher' || activeTab.toLowerCase() === 'app launcher' || activeTab.toLowerCase() === 'launcher') && (
+                <AppLauncherTab
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'owner'}
+                  currentDepartment={executiveProfile?.department}
+                  currentEmployeeId={executiveProfile?.employeeId || executiveProfile?.id}
+                  onNavigateToRegistry={() => setActiveTab('App Registry')}
+                  portalMode="executive"
+                />
+              )}
 
-            {/* App Registry Module */}
-            {(activeTab === 'App Registry' || activeTab.toLowerCase() === 'app registry') && (
-              <AppRegistryTab
-                currentEmail={executiveProfile?.email}
-                currentRole={executiveProfile?.role || 'owner'}
-                users={users}
-              />
-            )}
+              {/* App Registry Module */}
+              {(activeTab === 'App Registry' || activeTab.toLowerCase() === 'app registry') && (
+                <AppRegistryTab
+                  currentEmail={executiveProfile?.email}
+                  currentRole={executiveProfile?.role || 'owner'}
+                  users={users}
+                />
+              )}
 
-            {(activeTab === 'Settings' || activeTab.toLowerCase() === 'settings' || activeTab === 'Company Settings' || activeTab.toLowerCase() === 'company settings') && (
-              <CompanySettingsView onNavigateToBilling={() => setActiveTab('Billing')} />
-            )}
+              {(activeTab === 'Settings' || activeTab.toLowerCase() === 'settings' || activeTab === 'Company Settings' || activeTab.toLowerCase() === 'company settings') && (
+                <CompanySettingsView onNavigateToBilling={() => setActiveTab('Billing')} />
+              )}
+            </TabErrorBoundary>
           </div>
         </main>
       </div>
-
-      {/* Admin-Grade Add Project Modal */}
-      {isAddProjectModalOpen && (
-        <AddProjectModal
-          isOpen={isAddProjectModalOpen}
-          onClose={() => setIsAddProjectModalOpen(false)}
-          clients={clients || []}
-          pricingRules={pricingRules || []}
-          commissionRules={commissionRules || []}
-          users={users || []}
-          existingProjects={projects || []}
-          onProjectCreated={handleProjectCreated}
-        />
-      )}
-
-      {/* Edit Project Modal */}
-      {isEditProjectModalOpen && editingProject && (
-        <EditProjectModal
-          isOpen={isEditProjectModalOpen}
-          project={editingProject}
-          clients={clients}
-          users={users}
-          onClose={() => {
-            setIsEditProjectModalOpen(false);
-            setEditingProject(null);
-          }}
-          onSave={handleUpdateProject}
-          isSaving={false}
-        />
-      )}
-
-      {/* Edit Client Modal */}
-      {editingClient && (
-        <EditClientModal
-          isOpen={Boolean(editingClient)}
-          client={editingClient}
-          users={users}
-          pricingRules={pricingRules}
-          onClose={() => setEditingClient(null)}
-          onClientUpdated={(updatedClient) => {
-            setClients((prev) =>
-              prev.map((c) => (c.id === updatedClient.id ? { ...c, ...updatedClient } : c))
-            );
-            setEditingClient(null);
-          }}
-        />
-      )}
 
       {/* Delete Confirmation Modal */}
       {projectPendingDeletion && (

@@ -1,13 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Star, Shield, User, ChevronDown, CheckCircle2, Sparkles } from 'lucide-react';
+import { Star, Shield } from 'lucide-react';
 import {
   DesignerProfile,
-  CANONICAL_DESIGNERS,
   fetchEligibleDesigners,
   findDesignerByMatch
 } from '../lib/designerService';
+import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 
 export interface DesignerSelectProps {
   value?: string;
@@ -48,7 +48,7 @@ export default function DesignerSelect({
   required = false
 }: DesignerSelectProps) {
   const [loadedDesigners, setLoadedDesigners] = useState<DesignerProfile[]>(
-    customDesigners && customDesigners.length > 0 ? customDesigners : Array.from(CANONICAL_DESIGNERS)
+    customDesigners && customDesigners.length > 0 ? customDesigners : []
   );
   const [loading, setLoading] = useState<boolean>(!customDesigners || customDesigners.length === 0);
 
@@ -93,14 +93,41 @@ export default function DesignerSelect({
     return { partners: p, staff: s };
   }, [loadedDesigners]);
 
+  // Build grouped SearchableSelect options
+  const searchOptions = useMemo<SearchableSelectOption[]>(() => {
+    const list: SearchableSelectOption[] = [];
+    partners.forEach((partner) => {
+      list.push({
+        value: partner.email,
+        label: `★ ${partner.formattedLabel}`,
+        subLabel: `${partner.role} · ${partner.email}`,
+        badge: 'Partner',
+        group: '★ Company Partners (Executive & Technical Leads)'
+      });
+    });
+    staff.forEach((eng) => {
+      list.push({
+        value: eng.email,
+        label: eng.formattedLabel,
+        subLabel: `${eng.role} · ${eng.email}`,
+        badge: eng.employeeId || 'Engineer',
+        group: '⚡ Solar PV Design Engineers'
+      });
+    });
+    return list;
+  }, [partners, staff]);
+
   // Resolve currently selected designer
   const selectedDesigner = useMemo(() => {
     if (!value) return undefined;
     return findDesignerByMatch(value, loadedDesigners);
   }, [value, loadedDesigners]);
 
-  const handleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const val = e.target.value;
+  const handleSelectChange = (val: string) => {
+    if (!val) {
+      onChange('', undefined);
+      return;
+    }
     const match = findDesignerByMatch(val, loadedDesigners);
     onChange(val, match);
   };
@@ -113,67 +140,18 @@ export default function DesignerSelect({
         </label>
       )}
 
-      <div className="relative">
-        <select
-          id={id}
-          value={value}
-          onChange={handleChange}
-          disabled={disabled || loading}
-          required={required}
-          className={`w-full appearance-none bg-[#1A1A1A] border border-[#333333] text-gray-200 text-xs rounded-lg px-3 py-2 pr-8 focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${selectClassName}`}
-        >
-          {filterMode ? (
-            <option value="" className="bg-[#1A1A1A] text-gray-300">
-              {filterAllLabel}
-            </option>
-          ) : (
-            <option value="" disabled className="bg-[#1A1A1A] text-gray-500">
-              {placeholder}
-            </option>
-          )}
-
-          {/* Group 1: Company Partners (Executive & Technical Leads) */}
-          {partners.length > 0 && (
-            <optgroup
-              label="★ Company Partners (Executive & Technical Leads)"
-              className="bg-[#181818] font-bold text-[#D4AF37]"
-            >
-              {partners.map((partner) => (
-                <option
-                  key={partner.id || partner.email}
-                  value={partner.email}
-                  className="bg-[#1F1F1F] text-gray-100 font-normal py-1"
-                >
-                  ★ {partner.formattedLabel}
-                </option>
-              ))}
-            </optgroup>
-          )}
-
-          {/* Group 2: Dedicated Solar PV Design Engineers */}
-          {staff.length > 0 && (
-            <optgroup
-              label="⚡ Solar PV Design Engineers"
-              className="bg-[#181818] font-bold text-gray-400"
-            >
-              {staff.map((eng) => (
-                <option
-                  key={eng.id || eng.email}
-                  value={eng.email}
-                  className="bg-[#1F1F1F] text-gray-200 font-normal py-1"
-                >
-                  {eng.formattedLabel}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
-
-        {/* Dropdown caret */}
-        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-gray-400">
-          <ChevronDown className="w-3.5 h-3.5" />
-        </div>
-      </div>
+      <SearchableSelect
+        id={id}
+        options={searchOptions}
+        value={selectedDesigner?.email || value}
+        onChange={handleSelectChange}
+        placeholder={placeholder}
+        searchPlaceholder="Search designer or partner..."
+        allOptionLabel={filterMode ? filterAllLabel : undefined}
+        clearable={!required && !filterMode}
+        disabled={disabled || loading}
+        triggerClassName={`!bg-[#1A1A1A] !border-[#333333] text-gray-200 ${selectClassName}`}
+      />
 
       {/* Selected Designer Badge / Meta Pill */}
       {showBadges && selectedDesigner && (

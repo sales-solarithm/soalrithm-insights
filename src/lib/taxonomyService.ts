@@ -30,6 +30,47 @@ export function normalizeTokenKey(token: string): string {
 }
 
 /**
+ * Standardizes scope comparison by collapsing hyphens and multiple spaces
+ * (e.g. "PRE-DESIGN" and "PRE DESIGN" -> "PRE DESIGN")
+ */
+export function normalizeScopeForComparison(str: any): string {
+  return String(str || '')
+    .replace(/\s*\+\s*/g, ' + ')
+    .replace(/[\s\-]+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * Returns the canonical uppercase display label preserving official PriceEngine_T1 hyphens
+ * (e.g. "PRE-DESIGN", "POST-DESIGN", "PRE-DESIGN APARTMENT", "PRE-DESIGN + CEI LAYOUTS + IFP PROCESS").
+ */
+export function toCanonicalScopeDisplay(raw: any, knownScopes: { name: string }[] = []): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+
+  const hyphenated = trimmed
+    .toUpperCase()
+    .replace(/\s*\+\s*/g, ' + ')
+    .replace(/\bPRE[\s\-]+DESIGN\b/g, 'PRE-DESIGN')
+    .replace(/\bPOST[\s\-]+DESIGN\b/g, 'POST-DESIGN')
+    .replace(/\bAS[\s\-]+BUILT\b/g, 'AS-BUILT')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const compKey = normalizeScopeForComparison(hyphenated);
+  const match = knownScopes.find((s) => normalizeScopeForComparison(s.name) === compKey);
+  if (match && match.name) {
+    const matchUpper = match.name.trim().toUpperCase();
+    if (/\b(PRE|POST)\s+DESIGN\b/.test(matchUpper)) {
+      return hyphenated;
+    }
+    return matchUpper;
+  }
+  return hyphenated;
+}
+
+/**
  * Resolves a single scope token against dynamic canonical scopes list
  * Returns exact canonical casing from live Firestore taxonomy records,
  * or preserves the original token from the database without destructive reformatting.
@@ -109,17 +150,25 @@ export function getCompoundScopeBreakdown(
 /**
  * Normalizes a category / tier key for grouping duplicates:
  * - Trims and lowercases
- * - Normalizes letter 'o' vs digit '0' when in tier prefixes (e.g., 'to bhimani' -> 't0 bhimani', 'to' -> 't0')
- * - Merges consecutive whitespaces
+ * - Bridges letter 'O' vs digit '0' when in tier prefixes (e.g., 'to bhimani', 'TO BHIMANI', 't-o' -> 't0 bhimani')
+ * - Merges consecutive whitespaces and separators
  */
 export function normalizeCategoryKey(raw: string | undefined | null): string {
   if (!raw || typeof raw !== 'string') return '';
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^to(\s|$|-|_)/, 't0$1')
-    .replace(/\bto\b/g, 't0')
-    .replace(/\s+/g, ' ');
+  let cleaned = raw.trim().toLowerCase();
+  // Normalize O to 0 in T0 / TO prefix
+  cleaned = cleaned.replace(/^t[-_\s]?o(\b|[-_\s])/i, 't0$1');
+  cleaned = cleaned.replace(/\bto\b/gi, 't0');
+  // Collapse whitespace and hyphens/underscores to single space
+  cleaned = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Standardize "t0 bhimani" variants
+  if (cleaned.includes('bhimani')) {
+    return 't0 bhimani';
+  }
+  if (cleaned === 't7k' || cleaned === 't 7k') {
+    return 't7k';
+  }
+  return cleaned;
 }
 
 /**
@@ -138,9 +187,12 @@ export function resolveCanonicalCategory(
   if (!trimmed) return '';
   const normKey = normalizeCategoryKey(trimmed);
 
-  // 1. Highest priority: Defined canonical entry in Admin Console
+  // 1. Highest priority: Defined canonical entry in canonicalList
   const adminMatch = canonicalList.find((c) => normalizeCategoryKey(c) === normKey);
   if (adminMatch) {
+    // If adminMatch is a known standard like T0 Bhimani or T7k, return clean standard casing
+    if (normKey === 't0 bhimani') return 'T0 Bhimani';
+    if (normKey === 't7k') return 'T7k';
     return adminMatch;
   }
 
@@ -289,7 +341,7 @@ export function useDynamicTaxonomy(externalRules?: any[]): DynamicTaxonomyState 
 
     const registerScope = (raw: any) => {
       if (!raw || typeof raw !== 'string') return;
-      const trimmed = raw.trim();
+      const trimmed = toCanonicalScopeDisplay(raw);
       if (!trimmed) return;
 
       // If compound scope, register individual tokens as well
@@ -298,10 +350,14 @@ export function useDynamicTaxonomy(externalRules?: any[]): DynamicTaxonomyState 
       }
 
       const lowerKey = trimmed.toLowerCase();
+      const compKey = normalizeScopeForComparison(trimmed);
       const strippedKey = normalizeTokenKey(trimmed);
 
       if (!map.has(lowerKey)) {
         map.set(lowerKey, trimmed);
+      }
+      if (!map.has(compKey)) {
+        map.set(compKey, trimmed);
       }
       if (!map.has(strippedKey)) {
         map.set(strippedKey, trimmed);
@@ -387,7 +443,8 @@ export function useDynamicTaxonomy(externalRules?: any[]): DynamicTaxonomyState 
     adminCanonicalList.forEach((cat) => {
       const normKey = normalizeCategoryKey(cat);
       if (!map.has(normKey)) {
-        map.set(normKey, cat);
+        const canonical = resolveCanonicalCategory(cat);
+        map.set(normKey, canonical);
       }
     });
 

@@ -12,7 +12,14 @@ import {
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, ProposalDocument } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
+import {
+  parseProposalsWorkbook,
+  commitChunkedFirestoreWrites,
+  BatchWriteOperation
+} from '@/src/lib/excelParser';
+import { normalizeCategoryKey, resolveCanonicalCategory } from '@/src/lib/taxonomyService';
 import { ConfirmModal } from '@/src/components/ConfirmModal';
+import SearchableSelect from '@/src/components/SearchableSelect';
 import {
   FileText,
   Plus,
@@ -127,24 +134,33 @@ export function ProposalManager() {
 
   // 2. Real-time onSnapshot listener to /pricingRules and /pricingCategories so dropdowns always mirror active Price Engine tiers
   useEffect(() => {
-    const unsubCats = onSnapshot(collection(db, COLLECTIONS.PRICING_CATEGORIES), (snap) => {
-      const liveCats = new Set<string>(STANDARD_CATEGORIES);
-      snap.docs.forEach((d) => {
-        const name = d.data().name || d.id;
-        if (name) liveCats.add(name);
+    const mergeCategories = (incoming: string[]) => {
+      const deduped = new Map<string, string>();
+      STANDARD_CATEGORIES.forEach((c) => deduped.set(normalizeCategoryKey(c), resolveCanonicalCategory(c, STANDARD_CATEGORIES)));
+      incoming.forEach((c) => {
+        const key = normalizeCategoryKey(c);
+        if (key && !deduped.has(key)) {
+          deduped.set(key, resolveCanonicalCategory(c, STANDARD_CATEGORIES));
+        }
       });
-      setPricingCategories(Array.from(liveCats));
+      return Array.from(deduped.values());
+    };
+
+    let latestCats: string[] = [];
+    let latestRuleCats: string[] = [];
+
+    const unsubCats = onSnapshot(collection(db, COLLECTIONS.PRICING_CATEGORIES), (snap) => {
+      latestCats = snap.docs
+        .map((d) => String(d.data().name || d.id || '').trim())
+        .filter(Boolean);
+      setPricingCategories(mergeCategories([...latestCats, ...latestRuleCats]));
     });
 
     const unsubRules = onSnapshot(collection(db, COLLECTIONS.PRICING_RULES), (snap) => {
-      const ruleCats = new Set<string>();
-      snap.docs.forEach((d) => {
-        const cat = d.data().category || d.data().tier;
-        if (cat) ruleCats.add(cat);
-      });
-      if (ruleCats.size > 0) {
-        setPricingCategories((prev) => Array.from(new Set([...prev, ...Array.from(ruleCats)])));
-      }
+      latestRuleCats = snap.docs
+        .map((d) => String(d.data().category || d.data().tier || '').trim())
+        .filter(Boolean);
+      setPricingCategories(mergeCategories([...latestCats, ...latestRuleCats]));
     });
 
     return () => {
@@ -255,52 +271,54 @@ export function ProposalManager() {
   };
 
   // Import from Excel
-  const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const ws = wb.Sheets[wb.SheetNames[0]];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws);
+    try {
+      setStatusNotice(null);
+      const parsed = await parseProposalsWorkbook(file, pricingCategories);
 
-        if (!rawJson || rawJson.length === 0) {
-          setStatusNotice({ text: 'Spreadsheet has no rows.', type: 'error' });
-          return;
-        }
-
-        for (const row of rawJson) {
-          const pNum = String(row['Proposal Number'] || row['proposalNumber'] || '').trim().toUpperCase();
-          if (!pNum) continue;
-          const tier = String(row['Pricing Category (Tier)'] || row['pricingCategory'] || 'T1').trim();
-          const client = String(row['Client / Partner'] || row['clientName'] || '').trim();
-          const status = String(row['Status'] || row['status'] || 'approved').trim();
-
-          const slugId = pNum.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-          await setDoc(
-            doc(db, COLLECTIONS.PROPOSALS, slugId),
-            sanitizeFirestorePayload({
-              proposalNumber: pNum,
-              pricingCategory: tier,
-              clientName: client,
-              status,
-              updatedAt: serverTimestamp()
-            }),
-            { merge: true }
-          );
-        }
-
-        setStatusNotice({ text: `Imported proposals from spreadsheet ✓`, type: 'success' });
-      } catch (err: any) {
-        setStatusNotice({ text: `Failed to import spreadsheet: ${err?.message}`, type: 'error' });
-      } finally {
-        if (fileInputRef.current) fileInputRef.current.value = '';
+      if (parsed.rows.length === 0) {
+        const sheetList = parsed.sheetNames.length > 0 ? parsed.sheetNames.join(', ') : 'none';
+        const sampleHeaders = parsed.diagnostics[0]?.sampleHeaders?.[0]?.join(' | ') || 'no non-empty rows detected';
+        setStatusNotice({
+          text: `0 proposal rows matched across worksheet(s) [${sheetList}]. First detected header row: ${sampleHeaders}. Expected columns: Proposal Number, Pricing Category (Tier), Client / Partner, Status.`,
+          type: 'error'
+        });
+        return;
       }
-    };
-    reader.readAsBinaryString(file);
+
+      const batchOps: BatchWriteOperation[] = [];
+      const seenIds = new Set<string>();
+
+      for (const row of parsed.rows) {
+        const slugId = row.proposalNumber.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        if (!slugId || seenIds.has(slugId)) continue;
+        seenIds.add(slugId);
+
+        batchOps.push({
+          ref: doc(db, COLLECTIONS.PROPOSALS, slugId),
+          data: {
+            proposalNumber: row.proposalNumber,
+            pricingCategory: row.pricingCategory,
+            clientName: row.clientName,
+            status: row.status,
+            updatedAt: serverTimestamp()
+          }
+        });
+      }
+
+      const committed = await commitChunkedFirestoreWrites(batchOps, 450);
+      setStatusNotice({
+        text: `Imported ${committed} proposal(s) from ${parsed.sheetNames.length} worksheet(s) ✓`,
+        type: 'success'
+      });
+    } catch (err: any) {
+      setStatusNotice({ text: `Failed to import spreadsheet: ${err?.message || 'Unknown error'}`, type: 'error' });
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   return (
@@ -322,18 +340,16 @@ export function ProposalManager() {
             </div>
 
             {/* Category Filter */}
-            <select
+            <SearchableSelect
+              className="w-48"
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] rounded-xl px-3 py-2 text-xs font-semibold text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="ALL">All Pricing Tiers</option>
-              {pricingCategories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+              onChange={setCategoryFilter}
+              options={[
+                { value: 'ALL', label: 'All Pricing Tiers' },
+                ...pricingCategories.map((cat) => ({ value: cat, label: cat }))
+              ]}
+              searchPlaceholder="Filter tier..."
+            />
 
             <span className="text-xs font-semibold text-gray-500">
               {filteredProposals.length} proposal{filteredProposals.length !== 1 ? 's' : ''}
@@ -527,17 +543,13 @@ export function ProposalManager() {
                   <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-1.5">
                     Linked Pricing Category (Tier)
                   </label>
-                  <select
+                  <SearchableSelect
                     value={modalCategory}
-                    onChange={(e) => setModalCategory(e.target.value)}
-                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    {pricingCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setModalCategory}
+                    options={pricingCategories.map((cat) => ({ value: cat, label: cat }))}
+                    searchPlaceholder="Search pricing tier..."
+                    triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+                  />
                   <p className="text-[10px] text-gray-400 mt-1">
                     Clients onboarded with this proposal number will automatically inherit this pricing tier.
                   </p>
@@ -562,16 +574,18 @@ export function ProposalManager() {
                   <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-1.5">
                     Status
                   </label>
-                  <select
+                  <SearchableSelect
                     value={modalStatus}
-                    onChange={(e) => setModalStatus(e.target.value as any)}
-                    className="w-full bg-[#1F1F1F] border border-[#333333] rounded-xl px-3.5 py-2 text-xs font-semibold text-white focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="approved">Approved</option>
-                    <option value="active">Active</option>
-                    <option value="pending">Pending</option>
-                    <option value="draft">Draft</option>
-                  </select>
+                    onChange={(val) => setModalStatus(val as any)}
+                    options={[
+                      { value: 'approved', label: 'Approved' },
+                      { value: 'active', label: 'Active' },
+                      { value: 'pending', label: 'Pending' },
+                      { value: 'draft', label: 'Draft' }
+                    ]}
+                    searchPlaceholder="Filter status..."
+                    triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+                  />
                 </div>
               </div>
 

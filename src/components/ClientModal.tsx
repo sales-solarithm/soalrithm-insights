@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Building2,
   User,
@@ -25,6 +25,12 @@ import { COLLECTIONS, CLIENT_FIELDS } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { logAuditEvent } from '@/src/lib/masterHub';
 import { buildClientSalesOptions } from '@/src/lib/projectUtils';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
+import SearchableSelect from './SearchableSelect';
 
 interface ClientModalProps {
   isOpen: boolean;
@@ -36,19 +42,6 @@ interface ClientModalProps {
   pricingRules?: any[];
   currentEmail?: string;
 }
-
-const DEFAULT_TIERS = [
-  'T1',
-  'T2',
-  'T3',
-  'T4',
-  'T5',
-  'T6',
-  'T7',
-  'T8',
-  'T0 Bhimani',
-  'T7k'
-];
 
 const SCOPE_OPTIONS = [
   'Pre-Design',
@@ -108,46 +101,77 @@ export default function ClientModal({
     return buildClientSalesOptions(client ? [client] : [], users);
   }, [client, users]);
 
-  // Pricing tiers
+  const { canonicalCategories } = useDynamicTaxonomy(pricingRules);
+
+  // Pricing tiers linked strictly to Price Engine / dynamic taxonomy
   const availableTiers = useMemo(() => {
-    const set = new Set<string>(DEFAULT_TIERS);
-    pricingRules.forEach((r) => {
-      const cat = r.category || r.tier;
-      if (cat && typeof cat === 'string') set.add(cat.trim().toUpperCase());
-    });
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
+    pricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
     if (client?.pricingCategory) {
-      set.add(String(client.pricingCategory).trim());
+      registerTier(client.pricingCategory);
     }
-    return Array.from(set);
-  }, [pricingRules, client]);
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, pricingRules, client?.pricingCategory]);
+
+  const latestInitRef = useRef({ client, availableTiers });
+  useEffect(() => {
+    latestInitRef.current = { client, availableTiers };
+  }, [client, availableTiers]);
 
   // Initialize or reset form
   useEffect(() => {
     if (isOpen) {
+      const { client: curClient, availableTiers: curTiers } = latestInitRef.current;
       setErrorMsg(null);
-      if (client) {
-        setCompanyName(client.companyName || client.name || '');
-        setContactPerson(client.contactPerson || '');
-        setEmail(client.email || '');
-        setPhone(client.phone || client.mobile || '');
-        setCity(client.city || '');
-        setGstin(client.gstin || '');
-        setAddress(client.address || client.fullAddress || '');
-        setSalesPersonEmail(client.salesPersonEmail || client.salesEmail || client.assignedSales || '');
-        setSalesPersonName(client.salesPersonName || '');
-        setProposalNumber(client.proposalNumber || '');
-        setPricingCategory(client.pricingCategory || 'T1');
-        setStatus(client.status || 'approved');
-        setCommercialModel((client.commercialModel || 'PER_KW') as 'PER_KW' | 'FIXED_PACKAGE');
+      if (curClient) {
+        const resolvedClientTier =
+          resolveCanonicalCategory(curClient.pricingCategory || 'T1', curTiers) || 'T1';
+        setCompanyName(curClient.companyName || curClient.name || '');
+        setContactPerson(curClient.contactPerson || '');
+        setEmail(curClient.email || '');
+        setPhone(curClient.phone || curClient.mobile || '');
+        setCity(curClient.city || '');
+        setGstin(curClient.gstin || '');
+        setAddress(curClient.address || curClient.fullAddress || '');
+        setSalesPersonEmail(curClient.salesPersonEmail || curClient.salesEmail || curClient.assignedSales || '');
+        setSalesPersonName(curClient.salesPersonName || '');
+        setProposalNumber(curClient.proposalNumber || '');
+        setPricingCategory(resolvedClientTier);
+        setStatus(curClient.status || 'approved');
+        setCommercialModel((curClient.commercialModel || 'PER_KW') as 'PER_KW' | 'FIXED_PACKAGE');
 
-        if (client.subscriptionPlan) {
-          setScopeCovered(client.subscriptionPlan.scopeCovered || 'Pre-Design');
-          setDurationMonths(client.subscriptionPlan.durationMonths || 3);
-          setUpfrontPrice(client.subscriptionPlan.upfrontPrice || 135000);
-          setStartDate(client.subscriptionPlan.startDate || new Date().toISOString().split('T')[0]);
+        if (curClient.subscriptionPlan) {
+          setScopeCovered(curClient.subscriptionPlan.scopeCovered || 'Pre-Design');
+          setDurationMonths(curClient.subscriptionPlan.durationMonths || 3);
+          setUpfrontPrice(curClient.subscriptionPlan.upfrontPrice || 135000);
+          setStartDate(curClient.subscriptionPlan.startDate || new Date().toISOString().split('T')[0]);
+          if (curClient.subscriptionPlan.fallbackTier) {
+            setFallbackTier(
+              resolveCanonicalCategory(curClient.subscriptionPlan.fallbackTier, curTiers) || 'T1'
+            );
+          }
         }
       } else {
         // Reset defaults for new client
+        const defaultTier = curTiers[0] || 'T1';
         setCompanyName('');
         setContactPerson('');
         setEmail('');
@@ -158,7 +182,7 @@ export default function ClientModal({
         setSalesPersonEmail('');
         setSalesPersonName('');
         setProposalNumber('');
-        setPricingCategory('T1');
+        setPricingCategory(defaultTier);
         setStatus('approved');
         setCommercialModel('PER_KW');
         setScopeCovered('Pre-Design');
@@ -167,10 +191,10 @@ export default function ClientModal({
         setBonusProjects(10);
         setUpfrontPrice(135000);
         setStartDate(new Date().toISOString().split('T')[0]);
-        setFallbackTier('T1');
+        setFallbackTier(defaultTier);
       }
     }
-  }, [isOpen, client]);
+  }, [isOpen, client?.id]);
 
   // Retainer calculation formulas
   const totalAllowedProjects = useMemo(() => {
@@ -190,24 +214,29 @@ export default function ClientModal({
     return d.toISOString().split('T')[0];
   }, [startDate, durationMonths]);
 
-  // Sync pricing tier when proposal changes
+  // Sync pricing tier when proposal changes (canonical resolution against Price Engine tiers)
   const handleProposalSelect = (selectedPropNum: string) => {
     setProposalNumber(selectedPropNum);
     if (!selectedPropNum) return;
     const match = proposals.find((p) => (p.proposalNumber || p.id) === selectedPropNum);
-    if (match && match.pricingCategory) {
-      setPricingCategory(match.pricingCategory);
+    const rawCat = match?.pricingCategory || match?.category;
+    if (rawCat) {
+      const canonical = resolveCanonicalCategory(rawCat, availableTiers);
+      setPricingCategory(canonical || rawCat);
     }
   };
 
-  const handleSalesSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const val = e.target.value;
+  const handleSalesSelect = (val: string) => {
     if (!val || val === 'unassigned') {
       setSalesPersonName('');
       setSalesPersonEmail('');
       return;
     }
-    const found = salesOptions.find((o) => o.name === val || o.emails.includes(val));
+    const found = salesOptions.find(
+      (o) =>
+        o.name === val ||
+        o.emails.some((em) => em.toLowerCase() === val.toLowerCase())
+    );
     if (found) {
       setSalesPersonName(found.name);
       setSalesPersonEmail(found.emails[0] || val);
@@ -216,6 +245,20 @@ export default function ClientModal({
       setSalesPersonEmail(val);
     }
   };
+
+  const resolvedSalesSelectValue = useMemo(() => {
+    if (salesPersonName) {
+      const matchByName = salesOptions.find((o) => o.name === salesPersonName);
+      if (matchByName) return matchByName.name;
+    }
+    if (salesPersonEmail) {
+      const matchByEmail = salesOptions.find((o) =>
+        o.emails.some((em) => em.toLowerCase() === salesPersonEmail.toLowerCase())
+      );
+      if (matchByEmail) return matchByEmail.name;
+    }
+    return salesPersonName || salesPersonEmail || '';
+  }, [salesPersonName, salesPersonEmail, salesOptions]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -331,41 +374,42 @@ export default function ClientModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md overflow-y-auto">
-      <div className="relative w-full max-w-4xl bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#2A2A2A] rounded-2xl shadow-2xl overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-md">
+      <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden bg-white dark:bg-[#141414] border border-gray-200 dark:border-[#2A2A2A] rounded-2xl shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-gray-200 dark:border-[#222222] bg-gray-50 dark:bg-[#181818]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-gray-200 dark:border-[#222222] bg-gray-50 dark:bg-[#181818]">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37]">
+            <div className="p-2 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37]">
               <Building2 className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-gray-900 dark:text-white tracking-wide">
+              <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white tracking-wide">
                 {isEditing ? `Edit Enterprise Client: ${client?.companyName || ''}` : 'Register Enterprise Client'}
               </h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
                 Full KYC compliance, proposal linking, and dual commercial model engine
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={saving}
-            className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-[#242424] transition-colors"
+            className="p-1.5 text-gray-400 hover:text-gray-700 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-[#242424] transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Error Notification */}
-        {errorMsg && (
-          <div className="mx-6 mt-4 p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-3 text-red-300 text-xs">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+            {/* Error Notification */}
+            {errorMsg && (
+              <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-3 text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
           {/* SECTION 1: KYC & Identity */}
           <div>
             <h3 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3 flex items-center gap-2">
@@ -479,50 +523,62 @@ export default function ClientModal({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label className="block text-[11px] font-medium text-gray-700 dark:text-gray-300 mb-1">Sales Executive Attribution</label>
-                <select
-                  value={salesPersonName || salesPersonEmail || ''}
+                <SearchableSelect
+                  value={resolvedSalesSelectValue}
                   onChange={handleSalesSelect}
-                  className="w-full bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                >
-                  <option value="">— Unassigned (Orphan Client) —</option>
-                  {salesOptions.map((opt) => (
-                    <option key={opt.name} value={opt.name}>
-                      {opt.name} ({opt.emails[0] || 'No Email'}) [{opt.clientCount} clients]
-                    </option>
-                  ))}
-                </select>
+                  allOptionLabel="— Unassigned (Orphan Client) —"
+                  placeholder="Select sales executive..."
+                  searchPlaceholder="Search sales executive..."
+                  clearable
+                  options={salesOptions.map((opt) => ({
+                    value: opt.name,
+                    label: opt.name,
+                    subLabel: opt.emails[0] || 'No Email',
+                    badge: `${opt.clientCount} clients`
+                  }))}
+                  triggerClassName="bg-gray-50 dark:bg-[#1C1C1C] border-gray-200 dark:border-[#333333] rounded-lg"
+                />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-gray-700 dark:text-gray-300 mb-1">Associated Proposal Reference</label>
-                <select
+                <SearchableSelect
                   value={proposalNumber}
-                  onChange={(e) => handleProposalSelect(e.target.value)}
-                  className="w-full bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                >
-                  <option value="">— Direct Onboarding (No Proposal) —</option>
-                  {proposals.map((p) => {
+                  onChange={handleProposalSelect}
+                  allOptionLabel="— Direct Onboarding (No Proposal) —"
+                  placeholder="Select proposal..."
+                  searchPlaceholder="Search proposal number or client..."
+                  clearable
+                  options={proposals.map((p) => {
                     const pNum = p.proposalNumber || p.id;
-                    return (
-                      <option key={p.id || pNum} value={pNum}>
-                        {pNum} {p.pricingCategory ? `[${p.pricingCategory}]` : ''} {p.clientName ? `- ${p.clientName}` : ''}
-                      </option>
-                    );
+                    const tierBadge = p.pricingCategory
+                      ? resolveCanonicalCategory(p.pricingCategory, availableTiers)
+                      : undefined;
+                    return {
+                      value: pNum,
+                      label: pNum,
+                      subLabel: p.clientName || undefined,
+                      badge: tierBadge
+                    };
                   })}
-                </select>
+                  triggerClassName="bg-gray-50 dark:bg-[#1C1C1C] border-gray-200 dark:border-[#333333] rounded-lg"
+                />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-gray-700 dark:text-gray-300 mb-1">Approval Status</label>
-                <select
+                <SearchableSelect
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as any)}
-                  className="w-full bg-gray-50 dark:bg-[#1C1C1C] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                >
-                  <option value="approved">Approved & Active</option>
-                  <option value="pending_approval">Pending Approval</option>
-                  <option value="rejected">Rejected / Inactive</option>
-                </select>
+                  onChange={(val) => setStatus(val as any)}
+                  placeholder="Select status..."
+                  searchPlaceholder="Filter statuses..."
+                  options={[
+                    { value: 'approved', label: 'Approved & Active' },
+                    { value: 'pending_approval', label: 'Pending Approval' },
+                    { value: 'rejected', label: 'Rejected / Inactive' }
+                  ]}
+                  triggerClassName="bg-gray-50 dark:bg-[#1C1C1C] border-gray-200 dark:border-[#333333] rounded-lg"
+                />
               </div>
             </div>
           </div>
@@ -570,18 +626,19 @@ export default function ClientModal({
                       Standard capacity slab rates applied per project plant capacity (kW / MW)
                     </p>
                   </div>
-                  <div className="w-48">
-                    <select
+                  <div className="w-52">
+                    <SearchableSelect
                       value={pricingCategory}
-                      onChange={(e) => setPricingCategory(e.target.value)}
-                      className="w-full bg-white dark:bg-[#202020] border border-gray-300 dark:border-[#3A3A3A] rounded-lg px-3 py-2 text-xs font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {availableTiers.map((t) => (
-                        <option key={t} value={t}>
-                          {t} Tier
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setPricingCategory}
+                      placeholder="Select tier..."
+                      searchPlaceholder="Search pricing tier..."
+                      options={availableTiers.map((t) => ({
+                        value: t,
+                        label: `${t} Tier`,
+                        badge: t
+                      }))}
+                      triggerClassName="bg-white dark:bg-[#202020] border-gray-300 dark:border-[#3A3A3A] rounded-lg font-bold text-[#D4AF37]"
+                    />
                   </div>
                 </div>
               </div>
@@ -592,17 +649,17 @@ export default function ClientModal({
                   {/* Scope of Work */}
                   <div>
                     <label className="block text-[11px] font-medium text-gray-700 dark:text-gray-300 mb-1">Retainer Scope Covered</label>
-                    <select
+                    <SearchableSelect
                       value={scopeCovered}
-                      onChange={(e) => setScopeCovered(e.target.value)}
-                      className="w-full bg-white dark:bg-[#202020] border border-gray-300 dark:border-[#3A3A3A] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {SCOPE_OPTIONS.map((sc) => (
-                        <option key={sc} value={sc}>
-                          {sc}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setScopeCovered}
+                      placeholder="Select scope..."
+                      searchPlaceholder="Search scope..."
+                      options={SCOPE_OPTIONS.map((sc) => ({
+                        value: sc,
+                        label: sc
+                      }))}
+                      triggerClassName="bg-white dark:bg-[#202020] border-gray-300 dark:border-[#3A3A3A] rounded-lg"
+                    />
                   </div>
 
                   {/* Monthly Quota (PPM) */}
@@ -694,17 +751,18 @@ export default function ClientModal({
 
                   <div>
                     <label className="block text-[11px] font-medium text-gray-700 dark:text-gray-300 mb-1">Fallback Slab Tier</label>
-                    <select
+                    <SearchableSelect
                       value={fallbackTier}
-                      onChange={(e) => setFallbackTier(e.target.value)}
-                      className="w-full bg-white dark:bg-[#202020] border border-gray-300 dark:border-[#3A3A3A] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {availableTiers.map((t) => (
-                        <option key={t} value={t}>
-                          {t} (for over-quota)
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setFallbackTier}
+                      placeholder="Select fallback tier..."
+                      searchPlaceholder="Search pricing tier..."
+                      options={availableTiers.map((t) => ({
+                        value: t,
+                        label: `${t}`,
+                        subLabel: 'For over-quota projects'
+                      }))}
+                      triggerClassName="bg-white dark:bg-[#202020] border-gray-300 dark:border-[#3A3A3A] rounded-lg"
+                    />
                   </div>
                 </div>
 
@@ -734,22 +792,23 @@ export default function ClientModal({
                 </div>
               </div>
             )}
+            </div>
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-[#222222]">
+          <div className="shrink-0 px-5 py-3 border-t border-gray-200 dark:border-[#222222] bg-gray-50/80 dark:bg-[#181818] flex items-center justify-end space-x-3">
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="px-5 py-2.5 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#2A2A2A] transition-colors"
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-[#202020] hover:bg-gray-200 dark:hover:bg-[#2A2A2A] transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="flex items-center space-x-2 px-6 py-2.5 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-lg shadow-[#D4AF37]/20 disabled:opacity-50"
+              className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all shadow-lg shadow-[#D4AF37]/20 disabled:opacity-50"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               <span>{isEditing ? 'Update Client Record' : 'Register Enterprise Client'}</span>

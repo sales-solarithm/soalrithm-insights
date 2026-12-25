@@ -23,6 +23,7 @@ import {
   Trash2,
   RotateCcw
 } from 'lucide-react';
+import SearchableSelect from './SearchableSelect';
 import { jsPDF } from 'jspdf';
 import { safeHtml2Canvas } from '@/src/lib/pdfColorSanitizer';
 import { useCompanySettings } from '@/src/lib/useCompanySettings';
@@ -890,10 +891,34 @@ export default function SalaryStudio({
     wmText: 'CONFIDENTIAL',
   });
 
+  const stripImagesForLocalCache = (records: SalarySlipRecord[]): SalarySlipRecord[] => {
+    return records.map((rec) => {
+      if (!rec.companySnapshot) return rec;
+      return {
+        ...rec,
+        companySnapshot: {
+          ...rec.companySnapshot,
+          logo: null,
+          sig: null,
+          stamp: null
+        }
+      };
+    });
+  };
+
+  const persistHistoryToLocalStorage = (records: SalarySlipRecord[]) => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(SALARY_STORAGE_KEYS.history, JSON.stringify(stripImagesForLocalCache(records)));
+    } catch (e) {
+      console.warn('[SalaryStudio] Unable to cache salary history to localStorage:', e);
+    }
+  };
+
   const saveHistory = (updated: SalarySlipRecord[]) => {
     setHistory(updated);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(SALARY_STORAGE_KEYS.history, JSON.stringify(updated));
+      persistHistoryToLocalStorage(updated);
       window.dispatchEvent(new CustomEvent('solarithm_salary_slips_updated', { detail: updated }));
     }
   };
@@ -908,22 +933,23 @@ export default function SalaryStudio({
       // 1. If auth.currentUser is null while auth is initializing, do not attach snapshot listeners until session is verified
       if (!auth?.currentUser || !db) return;
 
-      const mergedMap = new Map<string, SalarySlipRecord>();
+      const historyMap = new Map<string, SalarySlipRecord>();
+      const slipsMap = new Map<string, SalarySlipRecord>();
 
       const commitMergedRecords = () => {
         if (!isMounted) return;
+        const mergedMap = new Map<string, SalarySlipRecord>();
+        historyMap.forEach((val, key) => mergedMap.set(key, val));
+        slipsMap.forEach((val, key) => mergedMap.set(key, val));
+
         const list = Array.from(mergedMap.values());
         list.sort((a, b) => {
           const tA = new Date(a.generated || a.paymentDate || 0).getTime();
           const tB = new Date(b.generated || b.paymentDate || 0).getTime();
           return tB - tA;
         });
-        if (list.length > 0) {
-          setHistory(list);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem(SALARY_STORAGE_KEYS.history, JSON.stringify(list));
-          }
-        }
+        setHistory(list);
+        persistHistoryToLocalStorage(list);
       };
 
       // 2. Attach error callback on /salaryHistory listener
@@ -931,10 +957,11 @@ export default function SalaryStudio({
         unsubHistory = onSnapshot(
           collection(db, 'salaryHistory'),
           (snapshot) => {
+            historyMap.clear();
             snapshot.docs.forEach((d) => {
               const data = d.data() as SalarySlipRecord;
               const key = data.slipNo || d.id;
-              mergedMap.set(key, { ...data, slipNo: key });
+              historyMap.set(key, { ...data, slipNo: key });
             });
             commitMergedRecords();
           },
@@ -951,10 +978,11 @@ export default function SalaryStudio({
         unsubSlips = onSnapshot(
           collection(db, 'salarySlips'),
           (snapshot) => {
+            slipsMap.clear();
             snapshot.docs.forEach((d) => {
               const data = d.data() as SalarySlipRecord;
               const key = data.slipNo || d.id;
-              mergedMap.set(key, { ...data, slipNo: key });
+              slipsMap.set(key, { ...data, slipNo: key });
             });
             commitMergedRecords();
           },
@@ -1767,8 +1795,17 @@ export default function SalaryStudio({
       showToast('Please select an employee first.', 'error');
       return;
     }
-    const slip = customSlip || buildSalarySlipRecord(history.find(h => currentEmployee && h.empEmpId === currentEmployee.empId && h.month === genMonth && h.fy === genFY)?.slipNo);
-    setPreviewSlipData(slip);
+    const baseSlip = customSlip || buildSalarySlipRecord(history.find(h => currentEmployee && h.empEmpId === currentEmployee.empId && h.month === genMonth && h.fy === genFY)?.slipNo);
+    const hydratedSlip: SalarySlipRecord = {
+      ...baseSlip,
+      companySnapshot: {
+        ...baseSlip.companySnapshot,
+        logo: baseSlip.companySnapshot?.logo || companySettings?.logo || null,
+        sig: baseSlip.companySnapshot?.sig || companySettings?.signature || null,
+        stamp: baseSlip.companySnapshot?.stamp || companySettings?.stamp || null
+      }
+    };
+    setPreviewSlipData(hydratedSlip);
     setIsPreviewModalOpen(true);
   };
 
@@ -1958,60 +1995,54 @@ export default function SalaryStudio({
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
                 <div className="md:col-span-6">
                   <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Select Employee *</label>
-                  <select
+                  <SearchableSelect
                     value={selectedEmpId}
-                    onChange={e => setSelectedEmpId(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:border-[#D4AF37]"
-                  >
-                    {masterEmployees.map((e, index) => (
-                      <option key={e.id ? `${e.id}-${index}` : `emp-${index}`} value={e.id} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                        {e.name} ({e.empId}) — {e.designation}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedEmpId}
+                    options={masterEmployees.map((emp) => ({
+                      value: emp.id,
+                      label: `${emp.name} (${emp.empId})`,
+                      subLabel: emp.designation
+                    }))}
+                    placeholder="Select employee..."
+                    searchPlaceholder="Search employee or ID..."
+                  />
                 </div>
                 <div className="md:col-span-3">
                   <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Month *</label>
-                  <select
+                  <SearchableSelect
                     value={genMonth}
-                    onChange={e => setGenMonth(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:border-[#D4AF37]"
-                  >
-                    {SALARY_MONTHS.map(m => (
-                      <option key={m} value={m} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">{m}</option>
-                    ))}
-                  </select>
+                    onChange={setGenMonth}
+                    options={SALARY_MONTHS.map((m) => ({ value: m, label: m }))}
+                    searchPlaceholder="Search month..."
+                  />
                 </div>
                 <div className="md:col-span-3">
                   <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">FY *</label>
-                  <select
+                  <SearchableSelect
                     value={genFY}
-                    onChange={e => setGenFY(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:border-[#D4AF37]"
-                  >
-                    <option value="2025-26" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">2025-26</option>
-                    <option value="2026-27" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">2026-27</option>
-                  </select>
+                    onChange={setGenFY}
+                    options={[
+                      { value: '2025-26', label: '2025-26' },
+                      { value: '2026-27', label: '2026-27' }
+                    ]}
+                    searchPlaceholder="Search FY..."
+                  />
                 </div>
                 <div className="md:col-span-3">
                   <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1 flex items-center justify-between">
                     <span>Incentive Cycle *</span>
                     <span className="text-[10px] text-[#D4AF37] font-mono font-normal">Active: {incentiveCyclePeriod.month}</span>
                   </label>
-                  <select
+                  <SearchableSelect
                     value={incentiveEvalMonth}
-                    onChange={e => setIncentiveEvalMonth(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-[#1A1A1A] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-900 dark:text-white focus:border-[#D4AF37]"
-                    title="Select specific incentive evaluation month or automatic N-1 bi-month lookback window"
-                  >
-                    <option value="auto" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Auto (Preceding Month N-1)</option>
-                    <option value="unbilled" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">All Prior Unbilled Projects</option>
-                    {SALARY_MONTHS.map(m => (
-                      <option key={`eval-${m}`} value={m} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                        {m} Deliverables
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setIncentiveEvalMonth}
+                    options={[
+                      { value: 'auto', label: 'Auto (Preceding Month N-1)' },
+                      { value: 'unbilled', label: 'All Prior Unbilled Projects' },
+                      ...SALARY_MONTHS.map((m) => ({ value: m, label: `${m} Deliverables` }))
+                    ]}
+                    searchPlaceholder="Search cycle..."
+                  />
                 </div>
               </div>
             </div>
@@ -2218,30 +2249,32 @@ export default function SalaryStudio({
                     <Filter className="w-3 h-3 text-[#D4AF37]" />
                     <span>Engineering Scope</span>
                   </label>
-                  <select
+                  <SearchableSelect
+                    compact
                     value={selectedScopeFilter}
-                    onChange={(e) => setSelectedScopeFilter(e.target.value)}
-                    className="w-full bg-white dark:bg-[#1F1F1F] border border-gray-300 dark:border-[#3A3A3A] rounded px-2.5 py-1 text-xs text-gray-900 dark:text-white"
-                  >
-                    {(availableScopesList || ENGINEERING_SCOPES).map((scope) => (
-                      <option key={scope} value={scope} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">{scope}</option>
-                    ))}
-                  </select>
+                    onChange={setSelectedScopeFilter}
+                    options={(availableScopesList || ENGINEERING_SCOPES).map((scope) => ({
+                      value: scope,
+                      label: scope
+                    }))}
+                    searchPlaceholder="Filter engineering scope..."
+                  />
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider mb-1 flex items-center gap-1">
                     <Filter className="w-3 h-3 text-[#D4AF37]" />
                     <span>Installation Sector</span>
                   </label>
-                  <select
+                  <SearchableSelect
+                    compact
                     value={selectedSectorFilter}
-                    onChange={(e) => setSelectedSectorFilter(e.target.value)}
-                    className="w-full bg-white dark:bg-[#1F1F1F] border border-gray-300 dark:border-[#3A3A3A] rounded px-2.5 py-1 text-xs text-gray-900 dark:text-white"
-                  >
-                    {INSTALLATION_SECTORS.map((sector) => (
-                      <option key={sector} value={sector} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">{sector}</option>
-                    ))}
-                  </select>
+                    onChange={setSelectedSectorFilter}
+                    options={INSTALLATION_SECTORS.map((sector) => ({
+                      value: sector,
+                      label: sector
+                    }))}
+                    searchPlaceholder="Filter sector..."
+                  />
                 </div>
               </div>
 
@@ -2382,16 +2415,18 @@ export default function SalaryStudio({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     <div>
                       <label className="block text-[10px] text-gray-500 font-medium mb-0.5">Payment Mode</label>
-                      <select
+                      <SearchableSelect
+                        compact
                         value={paymentDetails.paymentMode}
-                        onChange={(e) => setPaymentDetails({ ...paymentDetails, paymentMode: e.target.value })}
-                        className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded px-2.5 py-1 text-xs text-gray-900 dark:text-white cursor-pointer focus:outline-none focus:border-[#D4AF37]"
-                      >
-                        <option value="Bank Transfer">Bank Transfer (NEFT/RTGS/IMPS)</option>
-                        <option value="UPI">UPI Transfer</option>
-                        <option value="Cheque">Cheque</option>
-                        <option value="Cash">Cash</option>
-                      </select>
+                        onChange={(val) => setPaymentDetails({ ...paymentDetails, paymentMode: val })}
+                        options={[
+                          { value: 'Bank Transfer', label: 'Bank Transfer (NEFT/RTGS/IMPS)' },
+                          { value: 'UPI', label: 'UPI Transfer' },
+                          { value: 'Cheque', label: 'Cheque' },
+                          { value: 'Cash', label: 'Cash' }
+                        ]}
+                        searchPlaceholder="Payment mode..."
+                      />
                     </div>
                     <div>
                       <label className="block text-[10px] text-gray-500 font-medium mb-0.5">Transaction ID / Ref *</label>
@@ -2559,10 +2594,10 @@ export default function SalaryStudio({
                     className="px-6 py-4 flex items-center justify-between gap-4 text-[#FFFFFF] border-b-2 border-[#D4AF37] rounded-xl"
                   >
                     <div className="flex items-center gap-4 flex-1 min-w-0">
-                      {previewSlipData.companySnapshot.logo ? (
+                      {(previewSlipData.companySnapshot.logo || companySettings?.logo) ? (
                         <div className="w-16 h-16 bg-[#FFFFFF] rounded-lg p-1.5 flex items-center justify-center shrink-0 border border-[#D4AF37]/50 shadow-md">
                           <img
-                            src={previewSlipData.companySnapshot.logo}
+                            src={(previewSlipData.companySnapshot.logo || companySettings?.logo) as string}
                             alt="Company Logo"
                             crossOrigin="anonymous"
                             className="max-h-full max-w-full object-contain"
@@ -2869,9 +2904,9 @@ export default function SalaryStudio({
                   }}
                 >
                   <div className="w-64 text-center flex flex-col items-center justify-end" style={{ overflow: 'visible' }}>
-                    {previewSlipData.companySnapshot.sig ? (
+                    {(previewSlipData.companySnapshot.sig || companySettings?.signature) ? (
                       <img
-                        src={previewSlipData.companySnapshot.sig}
+                        src={(previewSlipData.companySnapshot.sig || companySettings?.signature) as string}
                         alt="Digital Signature"
                         crossOrigin="anonymous"
                         className="max-h-12 max-w-28 object-contain mb-1"

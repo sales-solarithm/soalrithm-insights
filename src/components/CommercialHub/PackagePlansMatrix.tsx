@@ -13,6 +13,11 @@ import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, PackagePlanDocument } from '@/src/config/schema';
 import { sanitizeFirestorePayload, isZeroOrPositive } from '@/src/lib/firestoreSanitizer';
 import {
+  parsePackagePlansWorkbook,
+  commitChunkedFirestoreWrites,
+  BatchWriteOperation
+} from '@/src/lib/excelParser';
+import {
   Package,
   Layers,
   Calendar,
@@ -30,6 +35,7 @@ import {
   Filter
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import SearchableSelect from '@/src/components/SearchableSelect';
 
 export function computeTotalAllowed(
   ppm: number,
@@ -434,62 +440,65 @@ export function PackagePlansMatrix() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        setIsBulkSaving(true);
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const ws = wb.Sheets[wb.SheetNames[0]];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws);
+    try {
+      setIsBulkSaving(true);
+      setStatusNotice(null);
 
-        if (!rawJson || rawJson.length === 0) {
-          setStatusNotice({ text: 'Spreadsheet has no rows.', type: 'error' });
-          return;
-        }
-
-        const batch = writeBatch(db);
-        const imported: PackagePlanDocument[] = [];
-
-        for (const row of rawJson) {
-          const scope = String(row['Scope'] || row['scope'] || 'Pre-Design');
-          const ppm = Number(row['Monthly Quota (PPM)'] ?? row['projectsPerMonth'] ?? 100);
-          const dur = Number(row['Duration (Months)'] ?? row['durationMonths'] ?? 1);
-          const price = Number(row['Upfront Price (INR)'] ?? row['upfrontPrice'] ?? 25000);
-          const bonus = Number(row['Bonus Projects'] ?? row['bonusProjects'] ?? 0);
-          const status = String(row['Status'] || row['status'] || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active';
-
-          const docId = String(row['Plan ID'] || row['id'] || generatePlanDocId(scope, ppm, dur));
-          const totalAllowed = computeTotalAllowed(ppm, dur, bonus);
-
-          const planDoc: PackagePlanDocument = {
-            id: docId,
-            scope,
-            projectsPerMonth: ppm,
-            durationMonths: dur,
-            upfrontPrice: price,
-            bonusProjects: bonus,
-            totalAllowedProjects: totalAllowed,
-            status: status as any,
-            createdAt: new Date().toISOString()
-          };
-
-          imported.push(planDoc);
-          const ref = doc(db, COLLECTIONS.PACKAGE_PLANS, docId);
-          batch.set(ref, sanitizeFirestorePayload({ ...planDoc, updatedAt: serverTimestamp() }), { merge: true });
-        }
-
-        await batch.commit();
-        setPlans(imported);
-        setStatusNotice({ text: `Successfully imported & synced ${imported.length} package plans from spreadsheet ✓`, type: 'success' });
-      } catch (err: any) {
-        setStatusNotice({ text: `Failed to commit package plans: ${err?.message}`, type: 'error' });
-      } finally {
-        setIsBulkSaving(false);
-        if (fileInputRef.current) fileInputRef.current.value = '';
+      const parsed = await parsePackagePlansWorkbook(file);
+      if (parsed.rows.length === 0) {
+        const sheetList = parsed.sheetNames.length > 0 ? parsed.sheetNames.join(', ') : 'none';
+        const sampleHeaders = parsed.diagnostics[0]?.sampleHeaders?.[0]?.join(' | ') || 'no non-empty rows detected';
+        setStatusNotice({
+          text: `0 package plan rows matched across worksheet(s) [${sheetList}]. First detected header row: ${sampleHeaders}. Expected columns: Scope, Monthly Quota (PPM), Duration (Months), Upfront Price (INR).`,
+          type: 'error'
+        });
+        return;
       }
-    };
-    reader.readAsBinaryString(file);
+
+      const batchOps: BatchWriteOperation[] = [];
+      const importedMap = new Map<string, PackagePlanDocument>();
+
+      for (const row of parsed.rows) {
+        const docId = row.id || generatePlanDocId(row.scope, row.projectsPerMonth, row.durationMonths);
+        const totalAllowed = computeTotalAllowed(row.projectsPerMonth, row.durationMonths, row.bonusProjects);
+
+        const planDoc: PackagePlanDocument = {
+          id: docId,
+          scope: row.scope,
+          projectsPerMonth: row.projectsPerMonth,
+          durationMonths: row.durationMonths,
+          upfrontPrice: row.upfrontPrice,
+          bonusProjects: row.bonusProjects,
+          totalAllowedProjects: totalAllowed,
+          status: row.status,
+          createdAt: new Date().toISOString()
+        };
+
+        importedMap.set(docId, planDoc);
+        batchOps.push({
+          ref: doc(db, COLLECTIONS.PACKAGE_PLANS, docId),
+          data: { ...planDoc, updatedAt: serverTimestamp() }
+        });
+      }
+
+      await commitChunkedFirestoreWrites(batchOps, 450);
+
+      setPlans((prev) => {
+        const merged = new Map<string, PackagePlanDocument>();
+        prev.forEach((p) => merged.set(p.id, p));
+        importedMap.forEach((p, id) => merged.set(id, p));
+        return Array.from(merged.values());
+      });
+      setStatusNotice({
+        text: `Successfully imported & synced ${importedMap.size} package plan(s) from ${parsed.sheetNames.length} worksheet(s) ✓`,
+        type: 'success'
+      });
+    } catch (err: any) {
+      setStatusNotice({ text: `Failed to commit package plans: ${err?.message || 'Unknown error'}`, type: 'error' });
+    } finally {
+      setIsBulkSaving(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   return (
@@ -549,15 +558,18 @@ export function PackagePlansMatrix() {
               <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1">
                 Status
               </label>
-              <select
+              <SearchableSelect
+                compact
+                className="w-40"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as any)}
-                className="bg-gray-100 dark:bg-[#121212] border border-gray-200 dark:border-[#333333] rounded-xl px-3 py-1.5 text-xs font-semibold text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-              >
-                <option value="ALL">All Status</option>
-                <option value="active">Active Only</option>
-                <option value="inactive">Inactive Only</option>
-              </select>
+                onChange={(val) => setStatusFilter(val as any)}
+                options={[
+                  { value: 'ALL', label: 'All Status' },
+                  { value: 'active', label: 'Active Only' },
+                  { value: 'inactive', label: 'Inactive Only' }
+                ]}
+                searchPlaceholder="Filter status..."
+              />
             </div>
           </div>
 

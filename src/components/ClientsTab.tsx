@@ -42,8 +42,14 @@ import {
   getClientSafeTimestamp,
   formatIndianName 
 } from '@/src/lib/projectUtils';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
 import ClientModal from './ClientModal';
 import { ConfirmModal } from './ConfirmModal';
+import SearchableSelect from './SearchableSelect';
 import * as XLSX from 'xlsx';
 
 interface ClientsTabProps {
@@ -55,6 +61,7 @@ interface ClientsTabProps {
   onClientUpdated?: (client: any) => void;
   currentEmail?: string;
   currentRole?: string;
+  quickJumpSearch?: { query: string; nonce: number } | null;
 }
 
 type SortField = 'companyName' | 'contactPerson' | 'city' | 'sales' | 'pricingCategory' | 'status' | 'createdAt';
@@ -68,7 +75,8 @@ export default function ClientsTab({
   projects = [],
   onClientUpdated,
   currentEmail = 'owner@solarithmdesign.com',
-  currentRole = 'admin'
+  currentRole = 'admin',
+  quickJumpSearch
 }: ClientsTabProps) {
   const [internalClients, setInternalClients] = useState<any[]>([]);
   const [internalUsers, setInternalUsers] = useState<any[]>([]);
@@ -136,6 +144,17 @@ export default function ClientsTab({
   const [cityFilter, setCityFilter] = useState('ALL');
   const [commercialModelFilter, setCommercialModelFilter] = useState('ALL');
 
+  React.useEffect(() => {
+    if (quickJumpSearch?.nonce) {
+      setSearchQuery(quickJumpSearch.query);
+      setSalesFilter('ALL');
+      setCategoryFilter('ALL');
+      setStatusFilter('ALL');
+      setCityFilter('ALL');
+      setCommercialModelFilter('ALL');
+    }
+  }, [quickJumpSearch?.nonce, quickJumpSearch?.query]);
+
   // Sorting state (default newest clients first)
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
@@ -145,18 +164,35 @@ export default function ClientsTab({
     return buildClientSalesOptions(clients, users);
   }, [clients, users]);
 
-  // Pricing tiers list
+  const { canonicalCategories } = useDynamicTaxonomy(pricingRules);
+
+  // Pricing tiers list linked strictly to Price Engine taxonomy (no duplicates)
   const availableTiers = useMemo(() => {
-    const set = new Set<string>(['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T0 Bhimani', 'T7k']);
-    pricingRules.forEach((r) => {
-      const cat = r.category || r.tier;
-      if (cat && typeof cat === 'string') set.add(cat.trim().toUpperCase());
-    });
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
+    pricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
     clients.forEach((c) => {
-      if (c.pricingCategory) set.add(String(c.pricingCategory).trim());
+      if (c?.pricingCategory) registerTier(c.pricingCategory);
     });
-    return Array.from(set);
-  }, [pricingRules, clients]);
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, pricingRules, clients]);
 
   // Unique cities list
   const uniqueCities = useMemo(() => {
@@ -236,9 +272,12 @@ export default function ClientsTab({
       }
     }
 
-    // Category Filter
+    // Category Filter (normalized so T0 BHIMANI / T0 Bhimani unify cleanly)
     if (categoryFilter !== 'ALL') {
-      result = result.filter((c) => (c.pricingCategory || 'T1') === categoryFilter);
+      const targetKey = normalizeCategoryKey(categoryFilter);
+      result = result.filter(
+        (c) => normalizeCategoryKey(c.pricingCategory || 'T1') === targetKey
+      );
     }
 
     // Status Filter
@@ -371,8 +410,11 @@ export default function ClientsTab({
   // Bulk Category Migration
   const handleExecuteBulkCategoryChange = async () => {
     try {
+      const sourceKey = normalizeCategoryKey(bulkSourceTier);
       const targets = filteredClients.filter(
-        (c) => (selectedClientIds.size === 0 || selectedClientIds.has(c.id)) && (c.pricingCategory || 'T1') === bulkSourceTier
+        (c) =>
+          (selectedClientIds.size === 0 || selectedClientIds.has(c.id)) &&
+          normalizeCategoryKey(c.pricingCategory || 'T1') === sourceKey
       );
       if (targets.length === 0) {
         alert(`No clients currently matched source tier ${bulkSourceTier}.`);
@@ -734,62 +776,61 @@ export default function ClientsTab({
 
           {/* Sales Rep Filter */}
           <div>
-            <select
+            <SearchableSelect
               value={salesFilter}
-              onChange={(e) => setSalesFilter(e.target.value)}
-              className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="ALL">Sales: All Executives</option>
-              <option value="__UNASSIGNED__">Sales: Unassigned / Orphan</option>
-              {salesOptions.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name} ({s.clientCount})
-                </option>
-              ))}
-            </select>
+              onChange={setSalesFilter}
+              options={[
+                { value: 'ALL', label: 'Sales: All Executives' },
+                { value: '__UNASSIGNED__', label: 'Sales: Unassigned / Orphan' },
+                ...salesOptions.map((s) => ({
+                  value: s.name,
+                  label: `${s.name} (${s.clientCount})`
+                }))
+              ]}
+              searchPlaceholder="Filter sales executive..."
+            />
           </div>
 
           {/* Pricing Category Filter */}
           <div>
-            <select
+            <SearchableSelect
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="ALL">Tier: All Categories</option>
-              {availableTiers.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+              onChange={setCategoryFilter}
+              options={[
+                { value: 'ALL', label: 'Tier: All Categories' },
+                ...availableTiers.map((t) => ({ value: t, label: t }))
+              ]}
+              searchPlaceholder="Filter pricing tier..."
+            />
           </div>
 
           {/* Status Filter */}
           <div>
-            <select
+            <SearchableSelect
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="ALL">Status: All</option>
-              <option value="approved">Approved</option>
-              <option value="pending_approval">Pending Approval</option>
-              <option value="rejected">Rejected</option>
-            </select>
+              onChange={setStatusFilter}
+              options={[
+                { value: 'ALL', label: 'Status: All' },
+                { value: 'approved', label: 'Approved' },
+                { value: 'pending_approval', label: 'Pending Approval' },
+                { value: 'rejected', label: 'Rejected' }
+              ]}
+              searchPlaceholder="Filter status..."
+            />
           </div>
 
           {/* Commercial Model Filter */}
           <div>
-            <select
+            <SearchableSelect
               value={commercialModelFilter}
-              onChange={(e) => setCommercialModelFilter(e.target.value)}
-              className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-2.5 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="ALL">Model: All Models</option>
-              <option value="PER_KW">Per kW Slabs</option>
-              <option value="FIXED_PACKAGE">Fixed Package Retainer</option>
-            </select>
+              onChange={setCommercialModelFilter}
+              options={[
+                { value: 'ALL', label: 'Model: All Models' },
+                { value: 'PER_KW', label: 'Per kW Slabs' },
+                { value: 'FIXED_PACKAGE', label: 'Fixed Package Retainer' }
+              ]}
+              searchPlaceholder="Filter commercial model..."
+            />
           </div>
         </div>
 
@@ -1196,17 +1237,13 @@ export default function ClientsTab({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-gray-300 mb-1">Target Tier</label>
-                    <select
+                    <SearchableSelect
                       value={newTierTransition.tier}
-                      onChange={(e) => setNewTierTransition(prev => ({ ...prev, tier: e.target.value }))}
-                      className="w-full bg-[#202020] border border-[#3A3A3A] rounded-lg px-3 py-2 text-xs font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {availableTiers.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setNewTierTransition((prev) => ({ ...prev, tier: val }))}
+                      options={availableTiers.map((t) => ({ value: t, label: t }))}
+                      searchPlaceholder="Search pricing tier..."
+                      triggerClassName="!bg-[#202020] !border-[#3A3A3A] !text-[#D4AF37]"
+                    />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-gray-300 mb-1">Effective From</label>
@@ -1270,32 +1307,24 @@ export default function ClientsTab({
             <div className="space-y-3">
               <div>
                 <label className="block text-[11px] font-medium text-gray-300 mb-1">Source Category Tier</label>
-                <select
+                <SearchableSelect
                   value={bulkSourceTier}
-                  onChange={(e) => setBulkSourceTier(e.target.value)}
-                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
-                >
-                  {availableTiers.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setBulkSourceTier}
+                  options={availableTiers.map((t) => ({ value: t, label: t }))}
+                  searchPlaceholder="Search source tier..."
+                  triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+                />
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-gray-300 mb-1">Target Category Tier</label>
-                <select
+                <SearchableSelect
                   value={bulkTargetTier}
-                  onChange={(e) => setBulkTargetTier(e.target.value)}
-                  className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-bold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
-                >
-                  {availableTiers.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setBulkTargetTier}
+                  options={availableTiers.map((t) => ({ value: t, label: t }))}
+                  searchPlaceholder="Search target tier..."
+                  triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-[#D4AF37]"
+                />
               </div>
 
               <div>
@@ -1357,18 +1386,17 @@ export default function ClientsTab({
 
             <div>
               <label className="block text-[11px] font-medium text-gray-300 mb-1">Target Sales Executive</label>
-              <select
+              <SearchableSelect
                 value={bulkTargetSalesRep}
-                onChange={(e) => setBulkTargetSalesRep(e.target.value)}
-                className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
-              >
-                <option value="">— Select Sales Executive —</option>
-                {salesOptions.map((opt) => (
-                  <option key={opt.name} value={opt.name}>
-                    {opt.name} ({opt.emails[0] || 'No Email'})
-                  </option>
-                ))}
-              </select>
+                onChange={setBulkTargetSalesRep}
+                options={salesOptions.map((opt) => ({
+                  value: opt.name,
+                  label: `${opt.name} (${opt.emails[0] || 'No Email'})`
+                }))}
+                placeholder="— Select Sales Executive —"
+                searchPlaceholder="Search sales executive..."
+                triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+              />
             </div>
 
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-[#242424]">
@@ -1415,17 +1443,17 @@ export default function ClientsTab({
 
             <div>
               <label className="block text-[11px] font-medium text-gray-300 mb-1">Adopt Under Executive Owner</label>
-              <select
+              <SearchableSelect
                 value={orphanAdoptOwner}
-                onChange={(e) => setOrphanAdoptOwner(e.target.value)}
-                className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
-              >
-                {salesOptions.map((opt) => (
-                  <option key={opt.name} value={opt.emails[0] || opt.name}>
-                    {opt.name} ({opt.emails[0] || 'No Email'})
-                  </option>
-                ))}
-              </select>
+                onChange={setOrphanAdoptOwner}
+                options={salesOptions.map((opt) => ({
+                  value: opt.emails[0] || opt.name,
+                  label: `${opt.name} (${opt.emails[0] || 'No Email'})`
+                }))}
+                placeholder="Select executive owner..."
+                searchPlaceholder="Search executive owner..."
+                triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+              />
             </div>
 
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-[#242424]">

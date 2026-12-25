@@ -486,9 +486,9 @@ export default function DepartmentsTab({
 
       {/* CREATE / EDIT DEPARTMENT MODAL */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md overflow-y-auto">
-          <div className="relative w-full max-w-lg bg-[#161616] border border-[#2E2E2E] rounded-2xl shadow-2xl overflow-hidden my-8">
-            <div className="flex items-center justify-between px-6 py-5 border-b border-[#242424] bg-[#1A1A1A]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+          <div className="relative w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden bg-[#161616] border border-[#2E2E2E] rounded-2xl shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#242424] bg-[#1A1A1A]">
               <div className="flex items-center space-x-2.5">
                 <Building2 className="w-5 h-5 text-[#D4AF37]" />
                 <h3 className="text-base font-bold text-white tracking-wide">
@@ -496,21 +496,22 @@ export default function DepartmentsTab({
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-white"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#242424] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {modalError && (
-              <div className="mx-6 mt-4 p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-                <span>{modalError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSaveDepartment} className="p-6 space-y-4">
+            <form onSubmit={handleSaveDepartment} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+                {modalError && (
+                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
                   <label className="block text-[11px] font-medium text-gray-300 mb-1">
@@ -596,10 +597,11 @@ export default function DepartmentsTab({
                     );
                   })}
                 </div>
+                </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-end space-x-3 pt-4 border-t border-[#242424]">
+              <div className="shrink-0 px-5 py-3 border-t border-[#242424] bg-[#1A1A1A] flex items-center justify-end space-x-3">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}

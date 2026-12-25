@@ -1,0 +1,11 @@
+[install]
+# Prevent Bun from crashing on React 19 peer dependency warnings
+peer = false
+
+# Do not fail build if optional platform binaries (e.g. Sharp Darwin/Windows) cannot install on Linux
+optional = true
+
+# Cache and lockfile policy
+production = false
+exact = false
+network-concurrency = 8

@@ -165,23 +165,13 @@ export function CommercialHub({
         </div>
       </div>
 
-      {/* Sub-Tab Module Workspace (with state preservation) */}
+      {/* Sub-Tab Module Workspace (only mount active sub-tab) */}
       <div className="transition-all duration-200">
-        <div className={activeSubTab === 'pricing' ? 'block' : 'hidden'}>
-          <ClientPricingMatrix />
-        </div>
-        <div className={activeSubTab === 'commissions' ? 'block' : 'hidden'}>
-          <CommissionMatrix />
-        </div>
-        <div className={activeSubTab === 'packages' ? 'block' : 'hidden'}>
-          <PackagePlansMatrix />
-        </div>
-        <div className={activeSubTab === 'scopes' ? 'block' : 'hidden'}>
-          <ScopeOfWorkManager />
-        </div>
-        <div className={activeSubTab === 'proposals' ? 'block' : 'hidden'}>
-          <ProposalManager />
-        </div>
+        {activeSubTab === 'pricing' && <ClientPricingMatrix pricingRules={pricingRules} />}
+        {activeSubTab === 'commissions' && <CommissionMatrix />}
+        {activeSubTab === 'packages' && <PackagePlansMatrix />}
+        {activeSubTab === 'scopes' && <ScopeOfWorkManager />}
+        {activeSubTab === 'proposals' && <ProposalManager />}
       </div>
     </div>
   );

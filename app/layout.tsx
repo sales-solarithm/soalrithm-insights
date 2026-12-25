@@ -16,14 +16,14 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: '/favicon.svg', type: 'image/svg+xml' },
-      { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-      { url: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+      { url: '/favicon.svg?v=2', type: 'image/svg+xml' },
+      { url: '/pwa-192x192.png?v=2', sizes: '192x192', type: 'image/png' },
+      { url: '/pwa-512x512.png?v=2', sizes: '512x512', type: 'image/png' },
     ],
-    shortcut: '/favicon.svg',
+    shortcut: '/favicon.svg?v=2',
     apple: [
-      { url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
-      { url: '/solarithm-app-icon.svg', type: 'image/svg+xml' },
+      { url: '/apple-touch-icon.png?v=2', sizes: '180x180', type: 'image/png' },
+      { url: '/solarithm-app-icon.svg?v=2', type: 'image/svg+xml' },
     ],
   },
   openGraph: {

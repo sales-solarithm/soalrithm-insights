@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   X, 
   Save, 
@@ -34,6 +34,13 @@ import {
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS } from '@/src/config/schema';
+import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
+import { isPartnerRecord } from '@/src/lib/designerService';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
 
 export interface EditProjectModalProps {
   isOpen: boolean;
@@ -170,8 +177,6 @@ export default function EditProjectModal({
   onSave,
   isSaving = false
 }: EditProjectModalProps) {
-  // Sync state cleanly when project prop changes without useEffect
-  const [prevProjectId, setPrevProjectId] = useState<string | null>(project?.id || null);
   const [formData, setFormData] = useState<any>(() => getInitialProjectFormData(project));
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -182,16 +187,53 @@ export default function EditProjectModal({
     scope: string;
   } | null>(null);
 
-  if (project?.id && project.id !== prevProjectId) {
-    setPrevProjectId(project.id);
-    setFormData(getInitialProjectFormData(project));
-    setValidationError(null);
-    setRecalcFeedback(null);
-  }
+  const latestProjectRef = useRef(project);
+  useEffect(() => {
+    latestProjectRef.current = project;
+  }, [project]);
+
+  useEffect(() => {
+    if (isOpen && latestProjectRef.current) {
+      setFormData(getInitialProjectFormData(latestProjectRef.current));
+      setValidationError(null);
+      setRecalcFeedback(null);
+    }
+  }, [isOpen, project?.id]);
 
   const [adminConsoleScopes, setAdminConsoleScopes] = useState<string[]>([]);
   const [rawPricingRules, setRawPricingRules] = useState<any[]>([]);
   const [rawCommissionRules, setRawCommissionRules] = useState<any[]>([]);
+
+  const { canonicalCategories, canonicalSubServices } = useDynamicTaxonomy(rawPricingRules);
+
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) map.set(key, canonical);
+    };
+    canonicalCategories.forEach(registerTier);
+    rawPricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
+    if (formData.pricingCategory) registerTier(formData.pricingCategory);
+    if (map.size === 0) return ['T1', 'T2', 'T3', 'T4'];
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, rawPricingRules, formData.pricingCategory]);
+
+  const availableSubServices = useMemo(() => {
+    const set = new Set<string>(['Standard', 'Complex', 'Express']);
+    canonicalSubServices.forEach((s) => {
+      if (s && s.trim()) set.add(s.trim());
+    });
+    if (formData.subService && formData.subService.trim()) {
+      set.add(formData.subService.trim());
+    }
+    return Array.from(set);
+  }, [canonicalSubServices, formData.subService]);
 
   useEffect(() => {
     if (!db) return;
@@ -312,7 +354,8 @@ export default function EditProjectModal({
     currentScope: string,
     currentCapacity: number,
     currentClientName: string,
-    currentSubService: string = 'Standard'
+    currentSubService: string = 'Standard',
+    overrideTier?: string
   ) => {
     if (!currentScope || !currentScope.trim()) return null;
 
@@ -320,7 +363,7 @@ export default function EditProjectModal({
       (c) => c.companyName === currentClientName || c.name === currentClientName || c.id === formData.clientId
     );
     const activeTier = String(
-      matchedClient?.pricingCategory || matchedClient?.tier || formData.pricingCategory || project?.pricingCategory || 'T1'
+      overrideTier || matchedClient?.pricingCategory || matchedClient?.tier || formData.pricingCategory || project?.pricingCategory || 'T1'
     ).trim();
 
     const targetCat = normalizeKey(activeTier);
@@ -465,18 +508,27 @@ export default function EditProjectModal({
 
   if (!isOpen || !project) return null;
 
-  // Filter designer employees
+  // Filter active designer / engineering / partner employees
   const designerOptions = (users || []).filter((u: any) => {
+    if (!u) return false;
+    const status = String(u.status || '').toLowerCase().trim();
+    if (status === 'inactive' || u.active === false) return false;
     const role = String(u.role || '').toLowerCase();
     const dept = String(u.department || '').toLowerCase();
     const desig = String(u.designation || '').toLowerCase();
+    if (role.includes('client') || role.includes('vendor')) return false;
+    if (isPartnerRecord(u)) return true;
+    if (dept.includes('sales') || dept.includes('marketing') || dept.includes('accounts') || dept.includes('hr')) {
+      return false;
+    }
     return (
-      role.includes('designer') || 
-      dept.includes('design') || 
-      desig.includes('designer') || 
+      role.includes('designer') ||
+      dept.includes('design') ||
+      desig.includes('designer') ||
       role.includes('engineer') ||
-      dept.includes('engineer')
-    ) || (!role.includes('client') && !role.includes('vendor'));
+      dept.includes('engineer') ||
+      desig.includes('engineer')
+    );
   });
 
   // Designer selection handler
@@ -580,6 +632,66 @@ export default function EditProjectModal({
         clientId: newClientId,
         pricingCategory: newPricingCategory
       };
+      if (result && (result.cost > 0 || result.ruleFound)) {
+        next.finalCost = result.cost;
+        next.calculatedCost = result.cost;
+        next.designerCommission = result.designerCommission;
+        next.salesCommission = result.salesCommission;
+      }
+      return next;
+    });
+
+    if (result && (result.cost > 0 || result.ruleFound)) {
+      setRecalcFeedback({
+        tier: result.tier,
+        rateSummary: result.rateSummary,
+        cost: result.cost,
+        scope: formData.scopeOfWork
+      });
+    }
+  };
+
+  // Tier or sub-service change handlers with auto-recalculation
+  const handleTierChange = (nextTier: string) => {
+    const result = calculateRateAndCommissions(
+      formData.scopeOfWork,
+      Number(formData.plantCapacity) || 0,
+      formData.clientName,
+      formData.subService,
+      nextTier
+    );
+
+    setFormData((prev: any) => {
+      const next = { ...prev, pricingCategory: nextTier };
+      if (result && (result.cost > 0 || result.ruleFound)) {
+        next.finalCost = result.cost;
+        next.calculatedCost = result.cost;
+        next.designerCommission = result.designerCommission;
+        next.salesCommission = result.salesCommission;
+      }
+      return next;
+    });
+
+    if (result && (result.cost > 0 || result.ruleFound)) {
+      setRecalcFeedback({
+        tier: result.tier,
+        rateSummary: result.rateSummary,
+        cost: result.cost,
+        scope: formData.scopeOfWork
+      });
+    }
+  };
+
+  const handleSubServiceChange = (nextSubService: string) => {
+    const result = calculateRateAndCommissions(
+      formData.scopeOfWork,
+      Number(formData.plantCapacity) || 0,
+      formData.clientName,
+      nextSubService
+    );
+
+    setFormData((prev: any) => {
+      const next = { ...prev, subService: nextSubService };
       if (result && (result.cost > 0 || result.ruleFound)) {
         next.finalCost = result.cost;
         next.calculatedCost = result.cost;
@@ -770,20 +882,37 @@ export default function EditProjectModal({
                 <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
                 <span>Client Name *</span>
               </label>
-              <input
-                type="text"
-                list="client-options-list"
-                value={formData.clientName}
-                onChange={(e) => handleClientChange(e.target.value)}
-                className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] focus:border-[#D4AF37] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-medium focus:outline-none transition-colors"
-                placeholder="Select or enter client name..."
-                required
+              <SearchableSelect
+                options={(() => {
+                  const seen = new Set<string>();
+                  const opts: SearchableSelectOption[] = [];
+                  (clients || []).forEach((c) => {
+                    const name = String(c.companyName || c.name || '').trim();
+                    if (!name) return;
+                    const key = name.toLowerCase();
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    opts.push({
+                      value: name,
+                      label: name,
+                      subLabel: c.city || undefined,
+                      badge: c.pricingCategory || undefined
+                    });
+                  });
+                  if (formData.clientName && !seen.has(String(formData.clientName).toLowerCase().trim())) {
+                    opts.unshift({
+                      value: formData.clientName,
+                      label: formData.clientName,
+                      badge: 'Current'
+                    });
+                  }
+                  return opts;
+                })()}
+                value={formData.clientName || ''}
+                onChange={handleClientChange}
+                placeholder="Select client name..."
+                searchPlaceholder="Search clients..."
               />
-              <datalist id="client-options-list">
-                {(clients || []).map((c) => (
-                  <option key={c.id || c.companyName} value={c.companyName} />
-                ))}
-              </datalist>
             </div>
           </div>
 
@@ -815,20 +944,13 @@ export default function EditProjectModal({
                 <Layers className="w-3.5 h-3.5 text-[#D4AF37]" />
                 <span>Scope of Work</span>
               </label>
-              <select
+              <SearchableSelect
+                options={dynamicScopeOptions}
                 value={selectedScopeValue}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] focus:border-[#D4AF37] rounded-lg px-3 py-2 text-gray-900 dark:text-white cursor-pointer focus:outline-none"
-              >
-                {!formData.scopeOfWork && (
-                  <option value="" disabled>Select scope of work...</option>
-                )}
-                {dynamicScopeOptions.map((opt: { value: string; label: string }) => (
-                  <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onChange={handleScopeChange}
+                placeholder="Select scope of work..."
+                searchPlaceholder="Search engineering scope..."
+              />
             </div>
 
             <div>
@@ -846,35 +968,68 @@ export default function EditProjectModal({
             </div>
           </div>
 
-          {/* Section 3: Designer Assignment & Status */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+          {/* Section 3: Designer Assignment, Tier, Sub-Service & Status */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="sm:col-span-2 lg:col-span-2">
               <label className="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1 text-[11px] flex items-center gap-1">
                 <User className="w-3.5 h-3.5 text-[#D4AF37]" />
                 <span>Assigned Designer</span>
               </label>
-              <select
-                value={formData.designerEmail}
-                onChange={(e) => handleDesignerChange(e.target.value)}
-                className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] focus:border-[#D4AF37] rounded-lg px-3 py-2 text-gray-900 dark:text-white cursor-pointer focus:outline-none"
-              >
-                <option value="" className="bg-white dark:bg-[#1E1E1E] text-gray-500">Unassigned</option>
-                {/* Dynamically append assigned designer option if not already in filtered designerOptions */}
-                {formData.designerEmail && !designerOptions.some((d: any) => String(d.email || '').toLowerCase() === String(formData.designerEmail).toLowerCase()) && (
-                  <option value={formData.designerEmail} className="bg-white dark:bg-[#1E1E1E] text-[#D4AF37] font-semibold">
-                    {formatTwoPartName(getEmployeeNameEnhanced(formData.designerEmail, users))} ({formData.designerEmail})
-                  </option>
-                )}
-                {designerOptions.map((des: any) => (
-                  <option 
-                    key={des.email || des.id} 
-                    value={des.email} 
-                    className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white"
-                  >
-                    {formatTwoPartName(getEmployeeNameEnhanced(des.email, users))} ({des.email})
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                options={(() => {
+                  const opts: SearchableSelectOption[] = [];
+                  const seenEmails = new Set<string>();
+
+                  designerOptions.forEach((des: any) => {
+                    const email = String(des.email || des.officialWorkEmail || des.workEmail || '').trim();
+                    if (!email || seenEmails.has(email.toLowerCase())) return;
+                    seenEmails.add(email.toLowerCase());
+                    const isPartner = isPartnerRecord(des);
+                    const displayName = formatTwoPartName(getEmployeeNameEnhanced(email, users));
+                    opts.push({
+                      value: email,
+                      label: isPartner ? `★ ${displayName}` : displayName,
+                      subLabel: email,
+                      badge: isPartner ? 'Partner' : des.designation || 'Designer',
+                      group: isPartner
+                        ? '★ Company Partners (Executive & Technical Leads)'
+                        : '⚡ Solar PV Design Engineers'
+                    });
+                  });
+
+                  if (formData.designerEmail && !seenEmails.has(String(formData.designerEmail).toLowerCase())) {
+                    const email = String(formData.designerEmail).trim();
+                    opts.unshift({
+                      value: email,
+                      label: formatTwoPartName(getEmployeeNameEnhanced(email, users)),
+                      subLabel: email,
+                      badge: 'Assigned',
+                      group: '⚡ Solar PV Design Engineers'
+                    });
+                  }
+
+                  return opts;
+                })()}
+                value={formData.designerEmail || ''}
+                onChange={handleDesignerChange}
+                allOptionLabel="Unassigned"
+                placeholder="Select Assigned Designer..."
+                searchPlaceholder="Search partner or designer..."
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1 text-[11px] flex items-center gap-1">
+                <Layers className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>Pricing Tier</span>
+              </label>
+              <SearchableSelect
+                options={availableTiers.map((t) => ({ value: t, label: t }))}
+                value={formData.pricingCategory || 'T1'}
+                onChange={handleTierChange}
+                placeholder="Select Tier..."
+                searchPlaceholder="Search tier..."
+              />
             </div>
 
             <div>
@@ -882,17 +1037,33 @@ export default function EditProjectModal({
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#D4AF37]" />
                 <span>Project Status</span>
               </label>
-              <select
-                value={formData.status}
-                onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] focus:border-[#D4AF37] rounded-lg px-3 py-2 text-gray-900 dark:text-white cursor-pointer focus:outline-none"
-              >
-                <option value="Active" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Active</option>
-                <option value="In Progress" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">In Progress</option>
-                <option value="Approved" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Approved / Completed</option>
-                <option value="In Revision" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">In Revision</option>
-                <option value="Not Started" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Not Started</option>
-              </select>
+              <SearchableSelect
+                options={[
+                  { value: 'Active', label: 'Active' },
+                  { value: 'In Progress', label: 'In Progress' },
+                  { value: 'Approved', label: 'Approved / Completed' },
+                  { value: 'In Revision', label: 'In Revision' },
+                  { value: 'Not Started', label: 'Not Started' }
+                ]}
+                value={formData.status || 'Active'}
+                onChange={(val) => setFormData({ ...formData, status: val })}
+                placeholder="Select status..."
+                searchPlaceholder="Filter status..."
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-2">
+              <label className="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1 text-[11px] flex items-center gap-1">
+                <Layers className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>Sub-Service Classification</span>
+              </label>
+              <SearchableSelect
+                options={availableSubServices.map((sub) => ({ value: sub, label: sub }))}
+                value={formData.subService || 'Standard'}
+                onChange={handleSubServiceChange}
+                placeholder="Select sub-service..."
+                searchPlaceholder="Filter sub-service..."
+              />
             </div>
           </div>
 

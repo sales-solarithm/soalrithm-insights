@@ -43,9 +43,15 @@ export default function WorkforceHub({
 
   React.useEffect(() => {
     if (!externalUsers || externalUsers.length === 0) {
-      const unsub = onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
-        setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-      });
+      const unsub = onSnapshot(
+        collection(db, COLLECTIONS.USERS),
+        (snap) => {
+          setInternalUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        },
+        (err) => {
+          console.warn('[WorkforceHub] Users listener error:', err);
+        }
+      );
       return () => unsub();
     }
   }, [externalUsers]);
@@ -170,8 +176,8 @@ export default function WorkforceHub({
         )}
       </div>
 
-      {/* Sub-Tab Content with State Preservation */}
-      <div className={activeSubTab === 'employees' ? 'block' : 'hidden'}>
+      {/* Sub-Tab Content (only mount active sub-tab) */}
+      {activeSubTab === 'employees' && (
         <EmployeeHRMSTab
           users={users}
           setUsers={setUsers}
@@ -180,15 +186,15 @@ export default function WorkforceHub({
           currentEmail={currentEmail}
           currentRole={currentRole}
         />
-      </div>
+      )}
 
-      <div className={activeSubTab === 'departments' ? 'block' : 'hidden'}>
+      {activeSubTab === 'departments' && (
         <DepartmentsTab
           users={users}
           onSelectDepartmentForStaff={handleSelectDepartmentForStaff}
           currentEmail={currentEmail}
         />
-      </div>
+      )}
     </div>
   );
 }

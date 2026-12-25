@@ -252,6 +252,53 @@ export interface PricingRuleDocument {
   createdAt?: any;
 }
 
+export interface PricingCategoryDocument {
+  id: string;
+  name: string;             // Canonical Tier Name e.g. "T0 Bhimani", "T1", "T7k"
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface SheetDiagnosticInfo {
+  sheetName: string;
+  detectedHeaderRow: number | null;
+  sampleHeaders: string[][];
+}
+
+export interface ImportSlabDiff {
+  category: string;
+  scope: string;
+  subService: string;
+  capacityRange: string;
+  unit: 'W' | 'KW' | 'MW';
+  priceType: 'Fixed' | 'Per KW' | 'Per MW' | 'Per W';
+  oldPrice?: number;
+  newPrice: number;
+  type: 'new' | 'modified' | 'identical';
+  role?: 'Designer' | 'Sales';
+  maxCommission?: number;
+}
+
+export interface ImportIntegrityWarning {
+  type: 'overlap' | 'gap';
+  ruleLabel: string;
+  message: string;
+}
+
+export interface ImportInspectionReport {
+  totalRowsParsed: number;
+  newCategories: string[];
+  newScopes: { name: string; subServices: string[] }[];
+  newSlabs: ImportSlabDiff[];
+  modifiedSlabs: ImportSlabDiff[];
+  identicalCount: number;
+  targetRulesCount: number;
+  mode?: 'pricing' | 'commission';
+  sheetNames?: string[];
+  diagnostics?: SheetDiagnosticInfo[];
+  integrityWarnings?: ImportIntegrityWarning[];
+}
+
 export interface CommissionRuleDocument {
   id: string;
   role: 'designer' | 'sales' | 'Designer' | 'Sales';

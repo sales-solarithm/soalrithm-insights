@@ -31,6 +31,7 @@ import {
   Layers
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { collection, deleteDoc, doc, getDocs } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS, DepartmentDocument } from '@/src/config/schema';
 import { submitPasswordResetRequest, logAuditEvent } from '@/src/lib/masterHub';
@@ -38,11 +39,17 @@ import { formatIndianName, isZeroOrPositive, formatCurrency, parseSafeDate, form
 import {
   provisionUserAndEmployee,
   deleteUserAndEmployeeRecord,
-  sanitizeFirestorePayload
+  sanitizeFirestorePayload,
+  cleanSpreadsheetText,
+  parseSpreadsheetDateToIso,
+  parseEmployeeSpreadsheetRows,
+  formatExcelStringColumns
 } from '@/src/lib/userService';
 import { useDataCache } from '@/src/components/DataCacheContext';
 import { ConfirmModal } from '@/src/components/ConfirmModal';
+import { useCompanySettings } from '@/src/lib/useCompanySettings';
 import { STANDARD_DEPARTMENTS } from './DepartmentsTab';
+import SearchableSelect from '@/src/components/SearchableSelect';
 
 /** Safe date formatter preventing [object Object] rendering across all viewports */
 function formatSafeTableDate(val: any, fallback: string = '—'): string {
@@ -64,13 +71,7 @@ function formatSafeTableDate(val: any, fallback: string = '—'): string {
 }
 
 function toInputDateString(val: any): string {
-  if (!val) return '';
-  const parsed = parseSafeDate(val);
-  if (parsed && !isNaN(parsed.getTime())) {
-    return formatSafeDate(parsed, 'input') || '';
-  }
-  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
-  return '';
+  return parseSpreadsheetDateToIso(val);
 }
 
 export interface AdminEmployee {
@@ -161,6 +162,7 @@ export default function EmployeeHRMSTab({
   currentRole = 'admin'
 }: EmployeeHRMSTabProps) {
   const { departments: cachedDepts } = useDataCache();
+  const { companySettings } = useCompanySettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Department catalog
@@ -244,6 +246,7 @@ export default function EmployeeHRMSTab({
   const [importedRows, setImportedRows] = useState<any[]>([]);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [replaceEntireRoster, setReplaceEntireRoster] = useState(false);
 
   // Normalize employees
   const normalizedEmployees = useMemo<AdminEmployee[]>(() => {
@@ -255,22 +258,25 @@ export default function EmployeeHRMSTab({
       if (seen.has(id)) id = `${id}-${index}`;
       seen.add(id);
 
-      const empId = u.employeeId || u.empId || `SDM-EMP-${String(index + 1).padStart(3, '0')}`;
+      const empId = cleanSpreadsheetText(u.employeeId || u.empId) || `SDM-EMP-${String(index + 1).padStart(3, '0')}`;
       const name = formatIndianName(u.fullName || u.name || u.displayName || 'Unnamed Employee');
-      const department = u.department || u.dept || 'Solar Engineering & Design';
-      const designation = u.designation || 'Associate';
-      const role = u.role || 'designer';
+      const department = cleanSpreadsheetText(u.department || u.dept) || 'Solar Engineering & Design';
+      const designation = cleanSpreadsheetText(u.designation) || 'Associate';
+      const role = cleanSpreadsheetText(u.role) || 'designer';
       const rawBasic = u.basic ?? u.basicPay ?? u.baseSalary;
       const basic = isZeroOrPositive(rawBasic) ? Number(rawBasic) : 0;
-      const bankName = u.bankName || u.bank || '';
-      const accountNumber = safeIdString(u.accountNumber || u.accNo || '');
-      const ifscCode = u.ifscCode || u.ifsc || '';
-      const dateOfJoining = formatSafeTableDate(u.dateOfJoining || u.doj || u.createdAt, '—');
-      const dateOfBirth = formatSafeTableDate(u.dateOfBirth || u.dob, '');
-      const pan = u.panCardNumber || u.pan || '';
-      const aadhaarCardNumber = safeIdString(u.aadhaarCardNumber || '');
-      const houseAddress = u.houseAddress || '';
-      const personalEmailAddress = u.personalEmailAddress || '';
+      const bankName = cleanSpreadsheetText(u.bankName || u.bank);
+      const accountNumber = cleanSpreadsheetText(safeIdString(u.accountNumber || u.accNo || ''));
+      const ifscCode = cleanSpreadsheetText(u.ifscCode || u.ifsc);
+      const rawDateOfJoining = parseSpreadsheetDateToIso(u.dateOfJoining || u.doj);
+      const rawDateOfBirth = parseSpreadsheetDateToIso(u.dateOfBirth || u.dob);
+      const dateOfJoining = formatSafeTableDate(rawDateOfJoining, '—');
+      const dateOfBirth = formatSafeTableDate(rawDateOfBirth, '');
+      const pan = cleanSpreadsheetText(u.panCardNumber || u.pan);
+      const aadhaarCardNumber = cleanSpreadsheetText(safeIdString(u.aadhaarCardNumber || ''));
+      const houseAddress = cleanSpreadsheetText(u.houseAddress || u.address);
+      const personalEmailAddress = cleanSpreadsheetText(u.personalEmailAddress || u.personalEmail);
+      const mobile = cleanSpreadsheetText(safeIdString(u.phone || u.mobile || ''));
 
       return {
         ...u,
@@ -278,9 +284,9 @@ export default function EmployeeHRMSTab({
         empId,
         employeeId: empId,
         name,
-        email: u.email || '',
-        mobile: u.phone || u.mobile || '',
-        phone: u.phone || u.mobile || '',
+        email: cleanSpreadsheetText(u.email || u.officialEmail || u.officialWorkEmail),
+        mobile,
+        phone: mobile,
         department,
         designation,
         role,
@@ -289,6 +295,8 @@ export default function EmployeeHRMSTab({
         bankName,
         accountNumber,
         ifscCode,
+        rawDateOfJoining,
+        rawDateOfBirth,
         dateOfJoining,
         dateOfBirth,
         pan,
@@ -410,16 +418,16 @@ export default function EmployeeHRMSTab({
       department: emp.department || 'Solar Engineering & Design',
       designation: emp.designation || 'Associate',
       role: emp.role || 'designer',
-      dateOfJoining: toInputDateString(emp.dateOfJoining),
-      dateOfBirth: toInputDateString(emp.dateOfBirth),
-      basic: emp.basic || 35000,
-      bankName: emp.bankName || 'HDFC Bank',
-      accountNumber: emp.accountNumber || '',
-      ifscCode: emp.ifscCode || '',
-      pan: emp.pan || '',
-      aadhaarCardNumber: emp.aadhaarCardNumber || '',
-      houseAddress: emp.houseAddress || '',
-      personalEmailAddress: emp.personalEmailAddress || '',
+      dateOfJoining: toInputDateString(emp.rawDateOfJoining || emp.dateOfJoining || emp.doj),
+      dateOfBirth: toInputDateString(emp.rawDateOfBirth || emp.dateOfBirth || emp.dob),
+      basic: isZeroOrPositive(emp.basic) ? Number(emp.basic) : 0,
+      bankName: cleanSpreadsheetText(emp.bankName),
+      accountNumber: cleanSpreadsheetText(emp.accountNumber),
+      ifscCode: cleanSpreadsheetText(emp.ifscCode),
+      pan: cleanSpreadsheetText(emp.pan),
+      aadhaarCardNumber: cleanSpreadsheetText(emp.aadhaarCardNumber),
+      houseAddress: cleanSpreadsheetText(emp.houseAddress),
+      personalEmailAddress: cleanSpreadsheetText(emp.personalEmailAddress),
       status: emp.status || 'active'
     });
     setModalError(null);
@@ -450,22 +458,32 @@ export default function EmployeeHRMSTab({
       setIsSaving(true);
       setModalError(null);
 
+      const cleanBasic = isZeroOrPositive(formData.basic) ? Number(formData.basic) : 0;
+      const cleanWorkEmail = cleanSpreadsheetText(formData.email).toLowerCase();
+      const cleanPersonalEmail = cleanSpreadsheetText(formData.personalEmailAddress).toLowerCase();
       const cleanPayload = {
         ...formData,
-        pan: formData.pan.toUpperCase().trim(),
-        panCardNumber: formData.pan.toUpperCase().trim(),
-        ifscCode: formData.ifscCode.toUpperCase().trim(),
-        aadhaarCardNumber: formData.aadhaarCardNumber.replace(/\s+/g, '').trim(),
-        personalEmailAddress: formData.personalEmailAddress.toLowerCase().trim(),
-        email: formData.email.toLowerCase().trim(),
-        basic: Number(formData.basic) || 0,
-        basicPay: Number(formData.basic) || 0
+        pan: cleanSpreadsheetText(formData.pan).toUpperCase(),
+        panCardNumber: cleanSpreadsheetText(formData.pan).toUpperCase(),
+        ifscCode: cleanSpreadsheetText(formData.ifscCode).toUpperCase(),
+        aadhaarCardNumber: cleanSpreadsheetText(formData.aadhaarCardNumber).replace(/\s+/g, ''),
+        personalEmail: cleanPersonalEmail,
+        personalEmailAddress: cleanPersonalEmail,
+        email: cleanWorkEmail,
+        officialEmail: cleanWorkEmail,
+        officialWorkEmail: cleanWorkEmail,
+        workEmail: cleanWorkEmail,
+        bankName: cleanSpreadsheetText(formData.bankName),
+        accountNumber: cleanSpreadsheetText(formData.accountNumber),
+        houseAddress: cleanSpreadsheetText(formData.houseAddress),
+        basic: cleanBasic,
+        basicPay: cleanBasic
       };
 
       // Atomic Dual-Collection Sync
       const result = await provisionUserAndEmployee(db, cleanPayload, {
         existingEmployee: editingEmployee || undefined,
-        authUid: editingEmployee?.uid || editingEmployee?.id
+        authUid: editingEmployee?.authUid || editingEmployee?.uid
       });
 
       // Update local state
@@ -529,10 +547,17 @@ export default function EmployeeHRMSTab({
   const handleConfirmDelete = async () => {
     if (!employeeToDelete) return;
     try {
-      await deleteUserAndEmployeeRecord(db, employeeToDelete.id);
-      if (employeeToDelete.empId && employeeToDelete.empId !== employeeToDelete.id) {
-        await deleteUserAndEmployeeRecord(db, employeeToDelete.empId);
-      }
+      await deleteUserAndEmployeeRecord(
+        db,
+        employeeToDelete.id,
+        employeeToDelete.authUid || employeeToDelete.uid,
+        employeeToDelete.email,
+        {
+          empId: employeeToDelete.empId || employeeToDelete.employeeId,
+          personalEmail: employeeToDelete.personalEmail || employeeToDelete.personalEmailAddress,
+          officialEmail: employeeToDelete.officialEmail || employeeToDelete.officialWorkEmail
+        }
+      );
 
       if (setUsers) {
         setUsers((prev) => prev.filter((u) => u.id !== employeeToDelete.id && u.empId !== employeeToDelete.empId));
@@ -555,77 +580,137 @@ export default function EmployeeHRMSTab({
   };
 
   // Spreadsheet Roster Ingestion
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
+    try {
+      let rawJson: any[] = [];
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        rawJson = Array.isArray(parsed) ? parsed : [];
+      } else {
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array', cellDates: false });
         const wsName = wb.SheetNames[0];
         const ws = wb.Sheets[wsName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws);
-
-        if (rawJson.length === 0) {
-          showToast('The selected file contains no readable rows.', 'error');
-          return;
-        }
-
-        const mappedRows = rawJson.map((row, idx) => {
-          return {
-            empId: row['Employee ID'] || row['Emp ID'] || row['ID'] || `SDM-EMP-${String(idx + 100).padStart(3, '0')}`,
-            name: row['Full Name'] || row['Name'] || row['Employee Name'] || 'New Staff',
-            email: row['Work Email'] || row['Email'] || row['Official Email'] || '',
-            personalEmailAddress: row['Personal Email'] || row['Personal Email Address'] || '',
-            phone: safeIdString(row['Phone'] || row['Mobile'] || ''),
-            department: row['Department'] || row['Dept'] || 'Solar Engineering & Design',
-            designation: row['Designation'] || row['Role'] || 'Solar Engineer',
-            role: (row['System Role'] || row['Role'] || 'designer').toLowerCase().trim(),
-            basic: Number(row['Basic Monthly Pay'] || row['Basic Pay'] || row['Basic'] || 35000),
-            bankName: row['Bank Name'] || row['Bank'] || 'HDFC Bank',
-            accountNumber: safeIdString(row['Account Number'] || row['Bank Acc No'] || ''),
-            ifscCode: (row['IFSC Code'] || row['IFSC'] || '').toUpperCase().trim(),
-            pan: (row['PAN Card Number'] || row['PAN'] || '').toUpperCase().trim(),
-            aadhaarCardNumber: safeIdString(row['Aadhaar Number'] || row['Aadhaar'] || ''),
-            houseAddress: row['House Address'] || row['Address'] || '',
-            status: 'active'
-          };
-        });
-
-        setImportedRows(mappedRows);
-        setIsImportModalOpen(true);
-      } catch (err) {
-        console.error('Error parsing spreadsheet:', err);
-        showToast('Failed to parse file. Please upload valid .xlsx, .csv, or .json file.', 'error');
+        rawJson = XLSX.utils.sheet_to_json(ws, { raw: true, defval: '' });
       }
-    };
-    reader.readAsBinaryString(file);
-    e.target.value = '';
+
+      if (rawJson.length === 0) {
+        showToast('The selected file contains no readable rows.', 'error');
+        return;
+      }
+
+      const mappedRows = parseEmployeeSpreadsheetRows(rawJson);
+      if (mappedRows.length === 0) {
+        showToast('No valid employee records found in the uploaded sheet.', 'error');
+        return;
+      }
+
+      setReplaceEntireRoster(false);
+      setImportedRows(mappedRows);
+      setIsImportModalOpen(true);
+    } catch (err) {
+      console.error('Error parsing spreadsheet:', err);
+      showToast('Failed to parse file. Please upload valid .xlsx, .csv, or .json file.', 'error');
+    }
   };
 
   // Bulk Ingestion Execution
   const handleExecuteImport = async () => {
     try {
       setIsImporting(true);
+      const provisionedEmpDocIds = new Set<string>();
+      const provisionedUserUids = new Set<string>();
+      const provisionedRecords: any[] = [];
+
       for (const row of importedRows) {
-        await provisionUserAndEmployee(db, row);
+        const rawRowStatus = String(row?.status || '').trim().toLowerCase();
+        const isDisabled = rawRowStatus === 'inactive' || rawRowStatus === 'disabled' || row?.active === false;
+        const normalizedRow = {
+          ...row,
+          status: isDisabled ? 'inactive' : rawRowStatus === 'on_leave' || rawRowStatus === 'on leave' ? 'on_leave' : 'active',
+          active: !isDisabled
+        };
+        const res = await provisionUserAndEmployee(db, normalizedRow);
+        provisionedEmpDocIds.add(res.empId);
+        provisionedUserUids.add(res.uid);
+        provisionedRecords.push({
+          ...res.payload,
+          id: res.empId,
+          empId: res.empId,
+          employeeId: res.empId,
+          uid: res.uid,
+          authUid: res.uid
+        });
+      }
+
+      let deletedStaleCount = 0;
+      if (replaceEntireRoster && provisionedEmpDocIds.size > 0) {
+        const [empSnap, userSnap] = await Promise.all([
+          getDocs(collection(db, COLLECTIONS.EMPLOYEES)),
+          getDocs(collection(db, COLLECTIONS.USERS))
+        ]);
+
+        const deletePromises: Promise<void>[] = [];
+        empSnap.forEach((docSnap) => {
+          if (!provisionedEmpDocIds.has(docSnap.id)) {
+            deletePromises.push(deleteDoc(doc(db, COLLECTIONS.EMPLOYEES, docSnap.id)));
+            deletedStaleCount++;
+          }
+        });
+        userSnap.forEach((docSnap) => {
+          if (!provisionedUserUids.has(docSnap.id)) {
+            deletePromises.push(deleteDoc(doc(db, COLLECTIONS.USERS, docSnap.id)));
+          }
+        });
+
+        if (deletePromises.length > 0) {
+          await Promise.all(deletePromises);
+        }
       }
 
       if (setUsers) {
-        setUsers((prev) => [...importedRows, ...prev]);
+        if (replaceEntireRoster) {
+          setUsers(provisionedRecords);
+        } else {
+          setUsers((prev) => {
+            const importedEmails = new Set(
+              provisionedRecords.map((r) => String(r.email || '').toLowerCase()).filter(Boolean)
+            );
+            const importedIds = new Set(
+              provisionedRecords.map((r) => String(r.empId || r.id || '').toUpperCase()).filter(Boolean)
+            );
+            const remaining = prev.filter((u) => {
+              const uId = String(u.empId || u.employeeId || u.id || '').toUpperCase();
+              const uEmail = String(u.email || '').toLowerCase();
+              return !importedIds.has(uId) && (!uEmail || !importedEmails.has(uEmail));
+            });
+            return [...provisionedRecords, ...remaining];
+          });
+        }
       }
 
       await logAuditEvent({
         action: 'EMPLOYEE_ROSTER_BULK_IMPORTED',
         actor: currentEmail,
-        details: { count: importedRows.length }
+        details: {
+          count: provisionedRecords.length,
+          replaceEntireRoster,
+          deletedStaleCount
+        }
       });
 
-      showToast(`Successfully imported ${importedRows.length} staff records!`, 'success');
+      const syncNote = replaceEntireRoster && deletedStaleCount > 0
+        ? ` Removed ${deletedStaleCount} stale/duplicate record(s) to match Excel 1:1.`
+        : '';
+      showToast(`Successfully imported ${provisionedRecords.length} staff records!${syncNote}`, 'success');
       setIsImportModalOpen(false);
       setImportedRows([]);
+      setReplaceEntireRoster(false);
     } catch (err: any) {
       console.error('Error importing roster:', err);
       showToast(err.message || 'Bulk import failed.', 'error');
@@ -664,24 +749,26 @@ export default function EmployeeHRMSTab({
     const data = filteredEmployees.map((e) => ({
       'Employee ID': e.empId,
       'Full Name': e.name,
-      'Work Email': e.email,
-      'Personal Email': e.personalEmailAddress || '—',
-      'Mobile': e.mobile || '—',
-      'Department': e.department,
-      'Designation': e.designation,
-      'System Role': e.role,
-      'Basic Monthly Pay': e.basic || 0,
-      'Bank Name': e.bankName || '—',
-      'Account Number': e.accountNumber || '—',
-      'IFSC Code': e.ifscCode || '—',
-      'PAN': e.pan || '—',
-      'Aadhaar': e.aadhaarCardNumber || '—',
-      'Address': e.houseAddress || '—',
-      'Date of Joining': e.dateOfJoining || '—',
-      'Status': e.status
+      'Official Work Email': cleanSpreadsheetText(e.email),
+      'Personal Email Address': cleanSpreadsheetText(e.personalEmailAddress),
+      'Mobile': cleanSpreadsheetText(e.mobile),
+      'Role': cleanSpreadsheetText(e.role),
+      'Department': cleanSpreadsheetText(e.department),
+      'Designation': cleanSpreadsheetText(e.designation),
+      'Basic Monthly Pay': isZeroOrPositive(e.basic) ? Number(e.basic) : 0,
+      'Date of Joining (YYYY-MM-DD)': parseSpreadsheetDateToIso(e.rawDateOfJoining || e.dateOfJoining || e.doj),
+      'Date of Birth (YYYY-MM-DD)': parseSpreadsheetDateToIso(e.rawDateOfBirth || e.dateOfBirth || e.dob),
+      'Bank Name': cleanSpreadsheetText(e.bankName),
+      'Account Number': cleanSpreadsheetText(e.accountNumber),
+      'IFSC Code': cleanSpreadsheetText(e.ifscCode),
+      'PAN Card Number': cleanSpreadsheetText(e.pan),
+      'Aadhaar Card Number': cleanSpreadsheetText(e.aadhaarCardNumber),
+      'House Address': cleanSpreadsheetText(e.houseAddress),
+      'Status': e.status || 'active'
     }));
 
     const ws = XLSX.utils.json_to_sheet(data);
+    formatExcelStringColumns(ws, ['Account Number', 'Aadhaar Card Number', 'Mobile']);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Solarithm Staff Roster');
     XLSX.writeFile(wb, `Solarithm_Workforce_Roster_${new Date().toISOString().split('T')[0]}.xlsx`);
@@ -841,48 +928,55 @@ export default function EmployeeHRMSTab({
 
         {/* Department Filter */}
         <div>
-          <select
+          <SearchableSelect
+            compact
             value={departmentFilter}
-            onChange={(e) => setDepartmentFilter(e.target.value)}
-            className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-          >
-            <option value="all">Department: All Units</option>
-            {departmentsList.map((d) => (
-              <option key={d.id} value={d.name}>
-                {d.name} ({d.code})
-              </option>
-            ))}
-          </select>
+            onChange={setDepartmentFilter}
+            options={[
+              { value: 'all', label: 'Department: All Units' },
+              ...departmentsList.map((d) => ({
+                value: d.name,
+                label: `${d.name} (${d.code})`
+              }))
+            ]}
+            placeholder="Department: All Units"
+            searchPlaceholder="Search department..."
+          />
         </div>
 
         {/* Role Filter */}
         <div>
-          <select
+          <SearchableSelect
+            compact
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-          >
-            <option value="all">System Role: All Roles</option>
-            {ALL_ROLES_CATALOG.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.label}
-              </option>
-            ))}
-          </select>
+            onChange={setRoleFilter}
+            options={[
+              { value: 'all', label: 'System Role: All Roles' },
+              ...ALL_ROLES_CATALOG.map((r) => ({
+                value: r.id,
+                label: r.label
+              }))
+            ]}
+            placeholder="System Role: All Roles"
+            searchPlaceholder="Search role..."
+          />
         </div>
 
         {/* Status Filter */}
         <div>
-          <select
+          <SearchableSelect
+            compact
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full bg-gray-50 dark:bg-[#1F1F1F] border border-gray-200 dark:border-[#333333] rounded-lg px-3 py-2 text-xs text-gray-700 dark:text-gray-200 focus:outline-none focus:border-[#D4AF37]"
-          >
-            <option value="all">Status: All</option>
-            <option value="active">Active Staff</option>
-            <option value="inactive">Inactive</option>
-            <option value="on_leave">On Leave</option>
-          </select>
+            onChange={setStatusFilter}
+            options={[
+              { value: 'all', label: 'Status: All' },
+              { value: 'active', label: 'Active Staff' },
+              { value: 'inactive', label: 'Inactive' },
+              { value: 'on_leave', label: 'On Leave' }
+            ]}
+            placeholder="Status: All"
+            searchPlaceholder="Search status..."
+          />
         </div>
       </div>
 
@@ -1126,9 +1220,9 @@ export default function EmployeeHRMSTab({
 
       {/* MODAL 1: ADD / EDIT EMPLOYEE MODAL WITH DEPARTMENT-TO-ROLE GATEKEEPING */}
       {isAddEditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md overflow-y-auto">
-          <div className="relative w-full max-w-3xl bg-[#141414] border border-[#2E2E2E] rounded-2xl shadow-2xl overflow-hidden my-8">
-            <div className="flex items-center justify-between px-6 py-5 border-b border-[#242424] bg-[#181818]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+          <div className="relative w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden bg-[#141414] border border-[#2E2E2E] rounded-2xl shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#242424] bg-[#181818]">
               <div className="flex items-center space-x-2.5">
                 <Users className="w-5 h-5 text-[#D4AF37]" />
                 <h3 className="text-base font-bold text-white tracking-wide">
@@ -1136,21 +1230,22 @@ export default function EmployeeHRMSTab({
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsAddEditModalOpen(false)}
-                className="text-gray-400 hover:text-white"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#242424] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {modalError && (
-              <div className="mx-6 mt-4 p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-                <span>{modalError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSaveEmployee} className="p-6 space-y-6">
+            <form onSubmit={handleSaveEmployee} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+                {modalError && (
+                  <div className="p-3 bg-red-950/60 border border-red-800/60 rounded-xl flex items-center space-x-2.5 text-red-300 text-xs">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
               {/* SECTION 1: Personal & Identification */}
               <div>
                 <h4 className="text-xs font-bold text-[#D4AF37] uppercase tracking-wider mb-3">
@@ -1204,34 +1299,43 @@ export default function EmployeeHRMSTab({
                     <label className="block text-[11px] font-medium text-gray-300 mb-1">
                       Department Assignment <span className="text-red-400">*</span>
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.department}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, department: e.target.value }))}
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {departmentsList.map((d) => (
-                        <option key={d.id} value={d.name}>
-                          {d.name} ({d.code})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setFormData((prev) => ({ ...prev, department: val }))}
+                      options={[
+                        ...departmentsList.map((d) => ({
+                          value: d.name,
+                          label: `${d.name} (${d.code})`
+                        })),
+                        ...(formData.department &&
+                        !departmentsList.some(
+                          (d) =>
+                            d.name.toLowerCase().trim() === formData.department.toLowerCase().trim()
+                        )
+                          ? [{ value: formData.department, label: formData.department }]
+                          : [])
+                      ]}
+                      placeholder="Select department..."
+                      searchPlaceholder="Search department..."
+                      triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+                    />
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-medium text-gray-300 mb-1">
                       Assigned System Role (Gated by Dept)
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.role}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, role: e.target.value }))}
-                      className="w-full bg-[#1F1F1F] border border-[#D4AF37]/50 rounded-lg px-3 py-2 text-xs font-semibold text-[#D4AF37] focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {activeAvailableRoles.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setFormData((prev) => ({ ...prev, role: val }))}
+                      options={activeAvailableRoles.map((r) => ({
+                        value: r.id,
+                        label: r.label
+                      }))}
+                      placeholder="Select system role..."
+                      searchPlaceholder="Search role..."
+                      triggerClassName="!bg-[#1F1F1F] !border-[#D4AF37]/50 !text-[#D4AF37]"
+                    />
                   </div>
 
                   <div>
@@ -1338,26 +1442,36 @@ export default function EmployeeHRMSTab({
                     </label>
                     <input
                       type="number"
+                      min={0}
                       value={formData.basic}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, basic: Number(e.target.value) || 0 }))}
-                      placeholder="35000"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setFormData((prev) => ({
+                          ...prev,
+                          basic: raw === '' ? 0 : isZeroOrPositive(raw) ? Number(raw) : 0
+                        }));
+                      }}
+                      placeholder="0"
                       className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs font-mono font-bold text-green-400 focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-medium text-gray-300 mb-1">Bank Name</label>
-                    <select
+                    <SearchableSelect
                       value={formData.bankName}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, bankName: e.target.value }))}
-                      className="w-full bg-[#1F1F1F] border border-[#333333] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {BANK_PRESETS.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setFormData((prev) => ({ ...prev, bankName: val }))}
+                      clearable
+                      options={Array.from(
+                        new Set([...BANK_PRESETS, ...(formData.bankName ? [formData.bankName] : [])])
+                      ).map((b) => ({
+                        value: b,
+                        label: b
+                      }))}
+                      placeholder="Select bank..."
+                      searchPlaceholder="Search bank..."
+                      triggerClassName="!bg-[#1F1F1F] !border-[#333333] !text-white"
+                    />
                   </div>
 
                   <div>
@@ -1415,10 +1529,11 @@ export default function EmployeeHRMSTab({
                     />
                   </div>
                 </div>
+                </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-end space-x-3 pt-4 border-t border-[#242424]">
+              <div className="shrink-0 px-5 py-3 border-t border-[#242424] bg-[#181818] flex items-center justify-end space-x-3">
                 <button
                   type="button"
                   onClick={() => setIsAddEditModalOpen(false)}
@@ -1475,20 +1590,19 @@ export default function EmployeeHRMSTab({
               <div>
                 <label className="block text-[10px] text-gray-400 mb-1">Month & Year</label>
                 <div className="flex gap-1">
-                  <select
+                  <SearchableSelect
+                    compact
+                    className="flex-1"
                     value={payslipMonth}
-                    onChange={(e) => setPayslipMonth(e.target.value)}
-                    className="flex-1 bg-[#202020] border border-[#333333] rounded px-2 py-1 text-white"
-                  >
-                    {[
+                    onChange={setPayslipMonth}
+                    options={[
                       'January', 'February', 'March', 'April', 'May', 'June',
                       'July', 'August', 'September', 'October', 'November', 'December'
-                    ].map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    ].map((m) => ({ value: m, label: m }))}
+                    placeholder="Month..."
+                    searchPlaceholder="Search month..."
+                    triggerClassName="!bg-[#202020] !border-[#333333] !text-white !rounded"
+                  />
                   <input
                     type="number"
                     value={payslipYear}
@@ -1545,13 +1659,16 @@ export default function EmployeeHRMSTab({
               <div className="flex items-start justify-between border-b-2 border-gray-900 pb-4">
                 <div>
                   <h1 className="text-xl font-black text-gray-950 tracking-wider uppercase">
-                    Solarithm Engineering Private Limited
+                    {companySettings?.companyName || 'Solarithm Design And Engineering'}
                   </h1>
                   <p className="text-xs text-gray-600 mt-0.5">
-                    Corporate Office: 402, Titanium City Centre, Prahlad Nagar, Ahmedabad, Gujarat - 380015
+                    {companySettings?.address || 'Surat, Gujarat, India'}
                   </p>
                   <p className="text-[11px] text-gray-500 font-mono">
-                    GSTIN: 24AAACC1206D1ZM | CIN: U74999GJ2022PTC123456
+                    {[
+                      companySettings?.gstin ? `GSTIN: ${companySettings.gstin}` : '',
+                      companySettings?.cin ? `CIN: ${companySettings.cin}` : ''
+                    ].filter(Boolean).join(' | ') || (companySettings?.phone ? `Phone: ${companySettings.phone}` : '')}
                   </p>
                 </div>
                 <div className="text-right">
@@ -1701,71 +1818,116 @@ export default function EmployeeHRMSTab({
       )}
 
       {/* MODAL 3: INGESTION PREVIEW MODAL */}
-      {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md overflow-y-auto">
-          <div className="relative w-full max-w-4xl bg-[#141414] border border-[#2E2E2E] rounded-2xl shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#242424]">
-              <div className="flex items-center space-x-2.5">
-                <FileSpreadsheet className="w-5 h-5 text-cyan-400" />
-                <h3 className="text-base font-bold text-white">Preview Roster Ingestion ({importedRows.length} Rows)</h3>
+      {isImportModalOpen && (() => {
+        const importedEmailSet = new Set(importedRows.map((r) => String(r.email || '').toLowerCase()).filter(Boolean));
+        const importedIdSet = new Set(importedRows.map((r) => String(r.empId || '').toUpperCase()).filter(Boolean));
+        const staleCount = normalizedEmployees.filter((emp) => {
+          const empIdUpper = String(emp.empId || '').toUpperCase();
+          const emailLower = String(emp.email || '').toLowerCase();
+          return !importedIdSet.has(empIdUpper) && (!emailLower || !importedEmailSet.has(emailLower));
+        }).length;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+            <div className="relative w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden bg-[#141414] border border-[#2E2E2E] rounded-2xl shadow-2xl">
+              <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#242424]">
+                <div className="flex items-center space-x-2.5">
+                  <FileSpreadsheet className="w-5 h-5 text-cyan-400" />
+                  <h3 className="text-base font-bold text-white">Preview Roster Ingestion ({importedRows.length} Rows)</h3>
+                </div>
+                <button
+                  onClick={() => {
+                    setIsImportModalOpen(false);
+                    setReplaceEntireRoster(false);
+                  }}
+                  className="text-gray-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button onClick={() => setIsImportModalOpen(false)} className="text-gray-400 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            <p className="text-xs text-gray-400">
-              Review mapped staff records before committing atomic writes to Firestore.
-            </p>
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+                <p className="text-xs text-gray-400">
+                  Review mapped staff records before committing atomic writes to Firestore. Existing duplicates sharing the same work/personal email are automatically merged into the canonical Employee ID.
+                </p>
 
-            <div className="max-h-72 overflow-y-auto border border-[#262626] rounded-xl">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-[#1C1C1C] text-gray-400 border-b border-[#262626]">
-                    <th className="p-2">Emp ID</th>
-                    <th className="p-2">Name</th>
-                    <th className="p-2">Work Email</th>
-                    <th className="p-2">Department</th>
-                    <th className="p-2">Role</th>
-                    <th className="p-2">Basic</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#222222] text-gray-300">
-                  {importedRows.map((r, i) => (
-                    <tr key={i} className="hover:bg-[#1A1A1A]">
-                      <td className="p-2 font-mono text-[#D4AF37]">{r.empId}</td>
-                      <td className="p-2 font-semibold text-white">{r.name}</td>
-                      <td className="p-2">{r.email}</td>
-                      <td className="p-2">{r.department}</td>
-                      <td className="p-2">{r.role}</td>
-                      <td className="p-2 font-mono">₹{r.basic}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                <label className="flex items-start space-x-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={replaceEntireRoster}
+                    onChange={(e) => setReplaceEntireRoster(e.target.checked)}
+                    className="mt-0.5 rounded border-amber-500/50 bg-[#1A1A1A] text-[#D4AF37] focus:ring-[#D4AF37]"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-amber-300">
+                      Replace Entire Roster (Sync with Excel)
+                    </div>
+                    <p className="text-gray-300 mt-0.5">
+                      Remove any existing staff records in Firestore that are NOT in this Excel file
+                      {staleCount > 0 ? ` (${staleCount} unlinked/stale record(s) currently outside this sheet)` : ''}, so Firestore matches your master roster 1:1.
+                    </p>
+                  </div>
+                </label>
 
-            <div className="flex items-center justify-end space-x-3 pt-3 border-t border-[#242424]">
-              <button
-                type="button"
-                onClick={() => setIsImportModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isImporting}
-                onClick={handleExecuteImport}
-                className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all disabled:opacity-50"
-              >
-                {isImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Commit {importedRows.length} Records</span>
-              </button>
+                <div className="overflow-x-auto border border-[#262626] rounded-xl">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[#1C1C1C] text-gray-400 border-b border-[#262626]">
+                        <th className="p-2.5">Emp ID</th>
+                        <th className="p-2.5">Name</th>
+                        <th className="p-2.5">Official Work Email</th>
+                        <th className="p-2.5">Role</th>
+                        <th className="p-2.5">Department</th>
+                        <th className="p-2.5">Basic</th>
+                        <th className="p-2.5">DOJ</th>
+                        <th className="p-2.5">DOB</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#222222] text-gray-300">
+                      {importedRows.map((r, i) => (
+                        <tr key={i} className="hover:bg-[#1A1A1A]">
+                          <td className="p-2.5 font-mono text-[#D4AF37] whitespace-nowrap">{r.empId}</td>
+                          <td className="p-2.5 font-semibold text-white whitespace-nowrap">{r.name}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.email || '—'}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.role}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.department}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">₹{r.basic}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfJoining || '—'}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfBirth || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="shrink-0 flex items-center justify-end space-x-3 px-5 py-3.5 border-t border-[#242424] bg-[#181818]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsImportModalOpen(false);
+                    setReplaceEntireRoster(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-300 bg-[#222222] hover:bg-[#2C2C2C]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={handleExecuteImport}
+                  className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#E5C158] transition-all disabled:opacity-50"
+                >
+                  {isImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {replaceEntireRoster ? `Sync & Replace (${importedRows.length} Records)` : `Commit ${importedRows.length} Records`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 4: CONFIRM DELETE */}
       <ConfirmModal

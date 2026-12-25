@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Building2,
   User,
@@ -8,12 +8,9 @@ import {
   Mail,
   MapPin,
   FileText,
-  BadgePercent,
-  CheckCircle2,
   AlertCircle,
   X,
-  Save,
-  Users
+  Save
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
@@ -21,6 +18,12 @@ import { COLLECTIONS } from '@/src/config/schema';
 import { sanitizeFirestorePayload } from '@/src/lib/userService';
 import { logAuditEvent } from '@/src/lib/masterHub';
 import { buildClientSalesOptions } from '@/src/lib/projectUtils';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
+import SearchableSelect from './SearchableSelect';
 
 interface EditClientModalProps {
   client: any;
@@ -31,19 +34,6 @@ interface EditClientModalProps {
   onClientUpdated: (updatedClient: any) => void;
 }
 
-const DEFAULT_TIERS = [
-  'T1',
-  'T2',
-  'T3',
-  'T4',
-  'T5',
-  'T6',
-  'T7',
-  'T8',
-  'T0 Bhimani',
-  'T7k'
-];
-
 export default function EditClientModal({
   client,
   users = [],
@@ -52,6 +42,36 @@ export default function EditClientModal({
   onClose,
   onClientUpdated
 }: EditClientModalProps) {
+  const { canonicalCategories } = useDynamicTaxonomy(pricingRules);
+
+  // Dynamic pricing tiers linked strictly to Price Engine
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
+    pricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
+    if (client?.pricingCategory || client?.pricingTier) {
+      registerTier(client.pricingCategory || client.pricingTier);
+    }
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, pricingRules, client?.pricingCategory, client?.pricingTier]);
+
   const [formData, setFormData] = useState({
     companyName: client?.companyName || client?.name || '',
     contactPerson: client?.contactPerson || '',
@@ -62,37 +82,67 @@ export default function EditClientModal({
     gstin: client?.gstin || '',
     salesPersonEmail: client?.salesPersonEmail || client?.salesEmail || client?.assignedSales || '',
     salesPersonName: client?.salesPersonName || '',
-    pricingCategory: client?.pricingCategory || client?.pricingTier || 'T1',
+    pricingCategory: resolveCanonicalCategory(client?.pricingCategory || client?.pricingTier || 'T1', availableTiers) || 'T1',
     commercialModel: (client?.commercialModel || 'PER_KW') as 'PER_KW' | 'FIXED_PACKAGE'
   });
 
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const latestInitRef = useRef({ client, availableTiers });
+  useEffect(() => {
+    latestInitRef.current = { client, availableTiers };
+  }, [client, availableTiers]);
+
+  useEffect(() => {
+    const { client: curClient, availableTiers: curTiers } = latestInitRef.current;
+    if (isOpen && curClient) {
+      setErrorMsg(null);
+      setIsSaving(false);
+      setFormData({
+        companyName: curClient?.companyName || curClient?.name || '',
+        contactPerson: curClient?.contactPerson || '',
+        phone: curClient?.phone || curClient?.mobile || '',
+        email: curClient?.email || '',
+        city: curClient?.city || '',
+        address: curClient?.address || curClient?.fullAddress || '',
+        gstin: curClient?.gstin || '',
+        salesPersonEmail: curClient?.salesPersonEmail || curClient?.salesEmail || curClient?.assignedSales || '',
+        salesPersonName: curClient?.salesPersonName || '',
+        pricingCategory:
+          resolveCanonicalCategory(
+            curClient?.pricingCategory || curClient?.pricingTier || 'T1',
+            curTiers
+          ) || 'T1',
+        commercialModel: (curClient?.commercialModel || 'PER_KW') as 'PER_KW' | 'FIXED_PACKAGE'
+      });
+    }
+  }, [isOpen, client?.id]);
+
   // Sales representatives list with clean names (owners included)
   const salesOptions = useMemo(() => {
     return buildClientSalesOptions([client], users);
   }, [client, users]);
 
-  // Dynamic pricing tiers
-  const availableTiers = useMemo(() => {
-    const tierSet = new Set<string>(DEFAULT_TIERS);
-    pricingRules.forEach((r) => {
-      const cat = r.category || r.tier;
-      if (cat && typeof cat === 'string') {
-        tierSet.add(cat.trim().toUpperCase());
-      }
-    });
-    if (client?.pricingCategory) {
-      tierSet.add(String(client.pricingCategory).trim());
+  const resolvedSalesValue = useMemo(() => {
+    if (formData.salesPersonName) {
+      const matchName = salesOptions.find(
+        (s) => s.name.toLowerCase() === formData.salesPersonName.toLowerCase()
+      );
+      if (matchName) return matchName.name;
     }
-    return Array.from(tierSet);
-  }, [pricingRules, client]);
+    if (formData.salesPersonEmail) {
+      const matchEmail = salesOptions.find((s) =>
+        s.emails.some((em) => em.toLowerCase() === formData.salesPersonEmail.toLowerCase())
+      );
+      if (matchEmail) return matchEmail.name;
+    }
+    return formData.salesPersonName || '';
+  }, [formData.salesPersonName, formData.salesPersonEmail, salesOptions]);
 
   if (!isOpen || !client) return null;
 
-  const handleSalesSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const selectedName = e.target.value;
+  const handleSalesSelect = (selectedName: string) => {
     if (!selectedName || selectedName === 'unassigned') {
       setFormData((prev) => ({
         ...prev,
@@ -102,7 +152,11 @@ export default function EditClientModal({
       return;
     }
 
-    const matchedRep = salesOptions.find((s) => s.name.toLowerCase() === selectedName.toLowerCase());
+    const matchedRep = salesOptions.find(
+      (s) =>
+        s.name.toLowerCase() === selectedName.toLowerCase() ||
+        s.emails.some((em) => em.toLowerCase() === selectedName.toLowerCase())
+    );
     const primaryEmail = matchedRep?.emails && matchedRep.emails.length > 0 ? matchedRep.emails[0] : '';
 
     setFormData((prev) => ({
@@ -174,38 +228,39 @@ export default function EditClientModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-5 my-8 transition-colors">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl transition-colors">
         {/* Header */}
-        <div className="flex justify-between items-center border-b border-gray-200 dark:border-[#333333] pb-3.5">
+        <div className="shrink-0 flex justify-between items-center px-5 py-3.5 border-b border-gray-200 dark:border-[#333333] bg-gray-50/70 dark:bg-[#181818]">
           <div className="flex items-center space-x-3">
             <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
               <Building2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white">Edit Client Profile</h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
+              <h3 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">Edit Client Profile</h3>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
                 Update enterprise KYC details, sales attribution, and commercial rates.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#2A2A2A] transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {errorMsg && (
-          <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center space-x-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
         {/* Edit Form */}
-        <form onSubmit={handleSave} className="space-y-4 text-xs">
+        <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+            {errorMsg && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
           {/* Section 1: Enterprise Profile */}
           <div className="space-y-3">
             <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37] border-b border-gray-100 dark:border-[#2A2A2A] pb-1">
@@ -343,61 +398,61 @@ export default function EditClientModal({
                 <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                   Commercial Model
                 </label>
-                <select
+                <SearchableSelect
                   value={formData.commercialModel}
-                  onChange={(e) => setFormData({ ...formData, commercialModel: e.target.value as any })}
-                  className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                >
-                  <option value="PER_KW">Per kW Slabs (PER_KW)</option>
-                  <option value="FIXED_PACKAGE">Fixed Package Retainer</option>
-                </select>
+                  onChange={(val) => setFormData({ ...formData, commercialModel: val as any })}
+                  placeholder="Select commercial model..."
+                  searchPlaceholder="Search model..."
+                  options={[
+                    { value: 'PER_KW', label: 'Per kW Slabs (PER_KW)' },
+                    { value: 'FIXED_PACKAGE', label: 'Fixed Package Retainer' }
+                  ]}
+                  triggerClassName="bg-gray-50 dark:bg-[#121212] border-gray-300 dark:border-[#333333] rounded-lg"
+                />
               </div>
 
               <div>
                 <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                   Pricing Tier
                 </label>
-                <div className="relative">
-                  <BadgePercent className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <select
-                    value={formData.pricingCategory}
-                    onChange={(e) => setFormData({ ...formData, pricingCategory: e.target.value })}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg pl-9 pr-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                  >
-                    {availableTiers.map((tier) => (
-                      <option key={tier} value={tier}>
-                        {tier}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <SearchableSelect
+                  value={formData.pricingCategory}
+                  onChange={(val) => setFormData({ ...formData, pricingCategory: val })}
+                  placeholder="Select pricing tier..."
+                  searchPlaceholder="Search pricing tier..."
+                  options={availableTiers.map((tier) => ({
+                    value: tier,
+                    label: tier
+                  }))}
+                  triggerClassName="bg-gray-50 dark:bg-[#121212] border-gray-300 dark:border-[#333333] rounded-lg"
+                />
               </div>
 
               <div>
                 <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                   Sales Representative
                 </label>
-                <div className="relative">
-                  <Users className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <select
-                    value={formData.salesPersonName || 'unassigned'}
-                    onChange={handleSalesSelect}
-                    className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg pl-9 pr-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                  >
-                    <option value="unassigned">— Unassigned —</option>
-                    {salesOptions.map((rep) => (
-                      <option key={rep.name} value={rep.name}>
-                        {rep.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <SearchableSelect
+                  value={resolvedSalesValue}
+                  onChange={handleSalesSelect}
+                  allOptionLabel="— Unassigned —"
+                  placeholder="Select representative..."
+                  searchPlaceholder="Search sales representative..."
+                  clearable
+                  options={salesOptions.map((rep) => ({
+                    value: rep.name,
+                    label: rep.name,
+                    subLabel: rep.emails[0] || undefined
+                  }))}
+                  triggerClassName="bg-gray-50 dark:bg-[#121212] border-gray-300 dark:border-[#333333] rounded-lg"
+                />
               </div>
+            </div>
             </div>
           </div>
 
           {/* Action Buttons */}
-          <div className="flex justify-end gap-2.5 pt-4 border-t border-gray-200 dark:border-[#333333]">
+          <div className="shrink-0 px-5 py-3 border-t border-gray-200 dark:border-[#333333] bg-gray-50/80 dark:bg-[#181818] flex justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}

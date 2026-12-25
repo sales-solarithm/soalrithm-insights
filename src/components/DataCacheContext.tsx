@@ -85,55 +85,40 @@ export function DataCacheProvider({
     apps: initialApps ? Date.now() : undefined
   }));
 
-  // Wrapped setters that automatically update timestamp markers
+  // Wrapped setters that update timestamp markers cleanly outside updater functions
   const setCachedDepartments: React.Dispatch<React.SetStateAction<DepartmentDocument[] | null>> = useCallback((action) => {
-    setDepartmentsState((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action;
-      if (next !== null) {
-        setLastUpdated((ts) => ({ ...ts, departments: Date.now() }));
-      }
-      return next;
-    });
+    setDepartmentsState(action);
+    if (action !== null) {
+      setLastUpdated((ts) => ({ ...ts, departments: Date.now() }));
+    }
   }, []);
 
   const setCachedEmployees: React.Dispatch<React.SetStateAction<EmployeeDocument[] | null>> = useCallback((action) => {
-    setEmployeesState((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action;
-      if (next !== null) {
-        setLastUpdated((ts) => ({ ...ts, employees: Date.now() }));
-      }
-      return next;
-    });
+    setEmployeesState(action);
+    if (action !== null) {
+      setLastUpdated((ts) => ({ ...ts, employees: Date.now() }));
+    }
   }, []);
 
   const setCachedClients: React.Dispatch<React.SetStateAction<ClientDocument[] | null>> = useCallback((action) => {
-    setClientsState((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action;
-      if (next !== null) {
-        setLastUpdated((ts) => ({ ...ts, clients: Date.now() }));
-      }
-      return next;
-    });
+    setClientsState(action);
+    if (action !== null) {
+      setLastUpdated((ts) => ({ ...ts, clients: Date.now() }));
+    }
   }, []);
 
   const setCachedScopes: React.Dispatch<React.SetStateAction<ScopeDocument[] | null>> = useCallback((action) => {
-    setScopesState((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action;
-      if (next !== null) {
-        setLastUpdated((ts) => ({ ...ts, scopes: Date.now() }));
-      }
-      return next;
-    });
+    setScopesState(action);
+    if (action !== null) {
+      setLastUpdated((ts) => ({ ...ts, scopes: Date.now() }));
+    }
   }, []);
 
   const setCachedApps: React.Dispatch<React.SetStateAction<AppDocument[] | null>> = useCallback((action) => {
-    setAppsState((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action;
-      if (next !== null) {
-        setLastUpdated((ts) => ({ ...ts, apps: Date.now() }));
-      }
-      return next;
-    });
+    setAppsState(action);
+    if (action !== null) {
+      setLastUpdated((ts) => ({ ...ts, apps: Date.now() }));
+    }
   }, []);
 
   // Invalidate specific cache item or everything

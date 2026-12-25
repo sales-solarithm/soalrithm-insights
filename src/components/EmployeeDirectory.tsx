@@ -25,7 +25,7 @@ import {
   Save
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { doc, deleteDoc, setDoc } from 'firebase/firestore';
+import { collection, doc, deleteDoc, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { COLLECTIONS } from '@/src/config/schema';
 import { submitPasswordResetRequest, logAuditEvent } from '@/src/lib/masterHub';
@@ -33,8 +33,13 @@ import { formatIndianName, getFirstName, isZeroOrPositive, formatCurrency, parse
 import {
   provisionUserAndEmployee,
   deleteUserAndEmployeeRecord,
-  sanitizeFirestorePayload
+  sanitizeFirestorePayload,
+  cleanSpreadsheetText,
+  parseSpreadsheetDateToIso,
+  parseEmployeeSpreadsheetRows,
+  formatExcelStringColumns
 } from '@/src/lib/userService';
+import SearchableSelect from '@/src/components/SearchableSelect';
 
 function formatSafeTableDate(val: any, fallback: string = '—'): string {
   if (!val) return fallback;
@@ -144,6 +149,9 @@ export default function EmployeeDirectory({
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [importedRows, setImportedRows] = useState<any[]>([]);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [replaceEntireRoster, setReplaceEntireRoster] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -216,23 +224,26 @@ export default function EmployeeDirectory({
       }
       seenIds.add(id);
 
-      const empId = u.employeeId || u.empId || `SOL-EMP-${String(index + 1).padStart(3, '0')}`;
+      const empId = cleanSpreadsheetText(u.employeeId || u.empId) || `SOL-EMP-${String(index + 1).padStart(3, '0')}`;
       const name = formatIndianName(u.fullName || u.name || u.displayName || u.employeeName || 'Unnamed Employee');
-      const department = u.department || u.role || 'Solar Design & Engineering';
-      const designation = u.designation || u.role || 'Associate';
-      const role = u.role || 'employee';
+      const department = cleanSpreadsheetText(u.department || u.dept) || 'Solar Design & Engineering';
+      const designation = cleanSpreadsheetText(u.designation) || 'Associate';
+      const role = cleanSpreadsheetText(u.role) || 'employee';
       const rawBasic = u.basic ?? u.basicPay ?? u.baseSalary;
       const basic = isZeroOrPositive(rawBasic) ? Number(rawBasic) : 0;
-      const bankName = u.bankName || u.bank || '';
-      const accountNumber = safeIdString(u.accountNumber || u.accNo || u.bankAccountNo || '');
-      const ifscCode = u.ifscCode || u.ifsc || '';
-      const dateOfJoining = formatSafeTableDate(u.dateOfJoining || u.doj || u.createdAt, '—');
-      const dateOfBirth = formatSafeTableDate(u.dateOfBirth || u.dob, '');
-      const pan = u.panCardNumber || u.pan || '';
+      const bankName = cleanSpreadsheetText(u.bankName || u.bank);
+      const accountNumber = cleanSpreadsheetText(safeIdString(u.accountNumber || u.accNo || u.bankAccountNo || ''));
+      const ifscCode = cleanSpreadsheetText(u.ifscCode || u.ifsc);
+      const rawDateOfJoining = parseSpreadsheetDateToIso(u.dateOfJoining || u.doj);
+      const rawDateOfBirth = parseSpreadsheetDateToIso(u.dateOfBirth || u.dob);
+      const dateOfJoining = formatSafeTableDate(rawDateOfJoining, '—');
+      const dateOfBirth = formatSafeTableDate(rawDateOfBirth, '');
+      const pan = cleanSpreadsheetText(u.panCardNumber || u.pan);
       const panCardNumber = pan;
-      const aadhaarCardNumber = safeIdString(u.aadhaarCardNumber || '');
-      const houseAddress = u.houseAddress || '';
-      const personalEmailAddress = u.personalEmailAddress || '';
+      const aadhaarCardNumber = cleanSpreadsheetText(safeIdString(u.aadhaarCardNumber || ''));
+      const houseAddress = cleanSpreadsheetText(u.houseAddress || u.address);
+      const personalEmailAddress = cleanSpreadsheetText(u.personalEmailAddress || u.personalEmail);
+      const mobile = cleanSpreadsheetText(safeIdString(u.phone || u.mobile || ''));
 
       return {
         ...u,
@@ -240,9 +251,9 @@ export default function EmployeeDirectory({
         empId,
         employeeId: empId,
         name,
-        email: u.email || '',
-        mobile: u.phone || u.mobile || '',
-        phone: u.phone || u.mobile || '',
+        email: cleanSpreadsheetText(u.email || u.officialEmail || u.officialWorkEmail),
+        mobile,
+        phone: mobile,
         department,
         designation,
         role,
@@ -251,6 +262,8 @@ export default function EmployeeDirectory({
         bankName,
         accountNumber,
         ifscCode,
+        rawDateOfJoining,
+        rawDateOfBirth,
         dateOfJoining,
         dateOfBirth,
         pan,
@@ -258,9 +271,9 @@ export default function EmployeeDirectory({
         aadhaarCardNumber,
         houseAddress,
         personalEmailAddress,
-        uan: u.uan || '',
-        pfNo: u.pfNo || '',
-        esicNo: u.esicNo || '',
+        uan: cleanSpreadsheetText(u.uan),
+        pfNo: cleanSpreadsheetText(u.pfNo),
+        esicNo: cleanSpreadsheetText(u.esicNo),
         status: u.status || (u.active !== false ? 'active' : 'inactive'),
         active: (u.status || (u.active !== false ? 'active' : 'inactive')) === 'active'
       };
@@ -352,33 +365,34 @@ export default function EmployeeDirectory({
   const handleOpenEditModal = (emp: AdminEmployee) => {
     setEditingEmployee(emp);
     const isDeptPreset = DEPARTMENT_PRESETS.includes(emp.department);
-    const isBankPreset = BANK_PRESETS.includes(emp.bankName || '');
+    const cleanedBank = cleanSpreadsheetText(emp.bankName);
+    const isBankPreset = BANK_PRESETS.includes(cleanedBank);
 
     setFormData({
       empId: emp.employeeId || emp.empId || '',
       name: emp.name || '',
-      email: emp.email || '',
-      mobile: emp.phone || emp.mobile || '',
-      phone: emp.phone || emp.mobile || '',
+      email: cleanSpreadsheetText(emp.email),
+      mobile: cleanSpreadsheetText(emp.phone || emp.mobile || ''),
+      phone: cleanSpreadsheetText(emp.phone || emp.mobile || ''),
       department: isDeptPreset ? emp.department : 'custom',
       customDepartment: isDeptPreset ? '' : emp.department,
-      designation: emp.designation || '',
+      designation: cleanSpreadsheetText(emp.designation),
       role: emp.role || 'employee',
-      dateOfJoining: emp.dateOfJoining ? String(emp.dateOfJoining).split('T')[0] : '',
-      dateOfBirth: emp.dateOfBirth ? String(emp.dateOfBirth).split('T')[0] : '',
+      dateOfJoining: parseSpreadsheetDateToIso(emp.rawDateOfJoining || emp.dateOfJoining || emp.doj),
+      dateOfBirth: parseSpreadsheetDateToIso(emp.rawDateOfBirth || emp.dateOfBirth || emp.dob),
       basic: isZeroOrPositive(emp.basic) ? Number(emp.basic) : 0,
-      bankName: isBankPreset ? (emp.bankName || 'HDFC Bank') : 'custom',
-      customBankName: isBankPreset ? '' : (emp.bankName || ''),
-      accountNumber: safeIdString(emp.accountNumber || emp.accNo || ''),
-      ifscCode: emp.ifscCode || emp.ifsc || '',
-      pan: emp.panCardNumber || emp.pan || '',
-      panCardNumber: emp.panCardNumber || emp.pan || '',
-      aadhaarCardNumber: safeIdString(emp.aadhaarCardNumber || ''),
-      houseAddress: emp.houseAddress || '',
-      personalEmailAddress: emp.personalEmailAddress || '',
-      uan: emp.uan || '',
-      pfNo: emp.pfNo || '',
-      esicNo: emp.esicNo || '',
+      bankName: !cleanedBank ? '' : isBankPreset ? cleanedBank : 'custom',
+      customBankName: isBankPreset ? '' : cleanedBank,
+      accountNumber: cleanSpreadsheetText(safeIdString(emp.accountNumber || emp.accNo || '')),
+      ifscCode: cleanSpreadsheetText(emp.ifscCode || emp.ifsc || ''),
+      pan: cleanSpreadsheetText(emp.panCardNumber || emp.pan || ''),
+      panCardNumber: cleanSpreadsheetText(emp.panCardNumber || emp.pan || ''),
+      aadhaarCardNumber: cleanSpreadsheetText(safeIdString(emp.aadhaarCardNumber || '')),
+      houseAddress: cleanSpreadsheetText(emp.houseAddress),
+      personalEmailAddress: cleanSpreadsheetText(emp.personalEmailAddress),
+      uan: cleanSpreadsheetText(emp.uan),
+      pfNo: cleanSpreadsheetText(emp.pfNo),
+      esicNo: cleanSpreadsheetText(emp.esicNo),
       status: emp.status || 'active'
     });
     setIsModalOpen(true);
@@ -402,8 +416,8 @@ export default function EmployeeDirectory({
       : formData.department;
 
     const finalBankName = formData.bankName === 'custom'
-      ? (formData.customBankName.trim() || 'Bank')
-      : formData.bankName;
+      ? cleanSpreadsheetText(formData.customBankName)
+      : cleanSpreadsheetText(formData.bankName);
 
     try {
       // Provision via canonical Auth UID and sanitized payload (Audit DAT-01 / ING-01)
@@ -464,7 +478,12 @@ export default function EmployeeDirectory({
         db,
         id,
         targetEmp?.authUid || targetEmp?.uid,
-        targetEmp?.email
+        targetEmp?.email,
+        {
+          empId: targetEmp?.empId || targetEmp?.employeeId,
+          personalEmail: targetEmp?.personalEmail || targetEmp?.personalEmailAddress,
+          officialEmail: targetEmp?.officialEmail || targetEmp?.officialWorkEmail
+        }
       );
 
       await logAuditEvent({
@@ -482,29 +501,159 @@ export default function EmployeeDirectory({
     }
   };
 
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      let rawJson: any[] = [];
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        rawJson = Array.isArray(parsed) ? parsed : [];
+      } else {
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+        const wsName = wb.SheetNames[0];
+        const ws = wb.Sheets[wsName];
+        rawJson = XLSX.utils.sheet_to_json(ws, { raw: true, defval: '' });
+      }
+
+      if (rawJson.length === 0) {
+        showToast('The selected file contains no readable rows.', 'error');
+        return;
+      }
+
+      const mappedRows = parseEmployeeSpreadsheetRows(rawJson);
+      if (mappedRows.length === 0) {
+        showToast('No valid employee records found in the uploaded sheet.', 'error');
+        return;
+      }
+
+      setReplaceEntireRoster(false);
+      setImportedRows(mappedRows);
+      setIsImportModalOpen(true);
+    } catch (err) {
+      console.error('Error parsing spreadsheet:', err);
+      showToast('Failed to parse file. Please upload a valid .xlsx, .csv, or .json file.', 'error');
+    }
+  };
+
+  const handleExecuteImport = async () => {
+    try {
+      setIsImporting(true);
+      const provisionedEmpDocIds = new Set<string>();
+      const provisionedUserUids = new Set<string>();
+      const provisionedRecords: any[] = [];
+
+      for (const row of importedRows) {
+        const res = await provisionUserAndEmployee(db, row);
+        provisionedEmpDocIds.add(res.empId);
+        provisionedUserUids.add(res.uid);
+        provisionedRecords.push({
+          ...res.payload,
+          id: res.empId,
+          empId: res.empId,
+          employeeId: res.empId,
+          uid: res.uid,
+          authUid: res.uid
+        });
+      }
+
+      let deletedStaleCount = 0;
+      if (replaceEntireRoster && provisionedEmpDocIds.size > 0) {
+        const [empSnap, userSnap] = await Promise.all([
+          getDocs(collection(db, COLLECTIONS.EMPLOYEES)),
+          getDocs(collection(db, COLLECTIONS.USERS))
+        ]);
+        const deletePromises: Promise<void>[] = [];
+        empSnap.forEach((docSnap) => {
+          if (!provisionedEmpDocIds.has(docSnap.id)) {
+            deletePromises.push(deleteDoc(doc(db, COLLECTIONS.EMPLOYEES, docSnap.id)));
+            deletedStaleCount++;
+          }
+        });
+        userSnap.forEach((docSnap) => {
+          if (!provisionedUserUids.has(docSnap.id)) {
+            deletePromises.push(deleteDoc(doc(db, COLLECTIONS.USERS, docSnap.id)));
+          }
+        });
+        if (deletePromises.length > 0) {
+          await Promise.all(deletePromises);
+        }
+      }
+
+      if (replaceEntireRoster) {
+        setUsers(provisionedRecords);
+      } else {
+        setUsers((prev) => {
+          const importedEmails = new Set(
+            provisionedRecords.map((r) => String(r.email || '').toLowerCase()).filter(Boolean)
+          );
+          const importedIds = new Set(
+            provisionedRecords.map((r) => String(r.empId || r.id || '').toUpperCase()).filter(Boolean)
+          );
+          const remaining = prev.filter((u) => {
+            const uId = String(u.empId || u.employeeId || u.id || '').toUpperCase();
+            const uEmail = String(u.email || '').toLowerCase();
+            return !importedIds.has(uId) && (!uEmail || !importedEmails.has(uEmail));
+          });
+          return [...provisionedRecords, ...remaining];
+        });
+      }
+
+      await logAuditEvent({
+        action: 'EMPLOYEE_ROSTER_BULK_IMPORTED',
+        target: 'workforce_directory',
+        details: {
+          count: provisionedRecords.length,
+          replaceEntireRoster,
+          deletedStaleCount
+        }
+      });
+
+      const syncNote = replaceEntireRoster && deletedStaleCount > 0
+        ? ` Removed ${deletedStaleCount} stale/duplicate record(s).`
+        : '';
+      showToast(`Imported ${provisionedRecords.length} employee records!${syncNote}`, 'success');
+      setIsImportModalOpen(false);
+      setImportedRows([]);
+      setReplaceEntireRoster(false);
+    } catch (err: any) {
+      console.error('Error importing roster:', err);
+      showToast(err.message || 'Bulk import failed.', 'error');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   const handleDownloadTemplate = () => {
     const templateData = [
       {
         'Employee ID': 'SOL-EMP-001',
-        'Name': 'Rahul Sharma',
-        'Email': 'rahul.sharma@solarithm.com',
-        'Designation': 'Senior Solar Design Engineer',
+        'Full Name': 'Rahul Sharma',
+        'Official Work Email': 'rahul.sharma@solarithmdesign.com',
+        'Personal Email Address': 'rahul.personal@gmail.com',
+        'Mobile': '9876543210',
+        'Role': 'designer',
         'Department': 'Solar Design & Engineering',
-        'Role': 'engineer',
-        'Date of Joining': '2026-01-15',
-        'Date of Birth': '1995-06-20',
-        'Basic Pay': 45000,
+        'Designation': 'Senior Solar Design Engineer',
+        'Basic Monthly Pay': 45000,
+        'Date of Joining (YYYY-MM-DD)': '2026-01-15',
+        'Date of Birth (YYYY-MM-DD)': '1995-06-20',
         'Bank Name': 'HDFC Bank',
         'Account Number': '50100456789123',
-        'IFSC': 'HDFC0001234',
-        'PAN': 'ABCDE1234F',
-        'Aadhaar': '123456789012',
-        'Personal Email': 'rahul.personal@gmail.com',
-        'Address': '123 Sunrise Enclave, Delhi'
+        'IFSC Code': 'HDFC0001234',
+        'PAN Card Number': 'ABCDE1234F',
+        'Aadhaar Card Number': '123456789012',
+        'House Address': '123 Sunrise Enclave, Delhi',
+        'Status': 'active'
       }
     ];
 
     const ws = XLSX.utils.json_to_sheet(templateData);
+    formatExcelStringColumns(ws, ['Account Number', 'Aadhaar Card Number', 'Mobile']);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Template');
     XLSX.writeFile(wb, 'Employee_Import_Template.xlsx');
@@ -520,21 +669,29 @@ export default function EmployeeDirectory({
     const exportRows = filteredEmployees.map((e) => ({
       'Employee ID': e.empId,
       'Full Name': e.name,
-      'Designation': e.designation,
-      'Department': e.department,
-      'Date of Joining': e.dateOfJoining || '—',
-      'Basic Pay (₹)': isZeroOrPositive(e.basic) ? Number(e.basic) : 0,
-      'Bank Name': e.bankName || '—',
-      'Account Number': safeIdString(e.accountNumber) || '—',
-      'IFSC Code': e.ifscCode || '—',
-      'Email': e.email || '—',
-      'Status': e.status || 'Active'
+      'Official Work Email': cleanSpreadsheetText(e.email),
+      'Personal Email Address': cleanSpreadsheetText(e.personalEmailAddress),
+      'Mobile': cleanSpreadsheetText(e.mobile),
+      'Role': cleanSpreadsheetText(e.role),
+      'Department': cleanSpreadsheetText(e.department),
+      'Designation': cleanSpreadsheetText(e.designation),
+      'Basic Monthly Pay': isZeroOrPositive(e.basic) ? Number(e.basic) : 0,
+      'Date of Joining (YYYY-MM-DD)': parseSpreadsheetDateToIso(e.rawDateOfJoining || e.dateOfJoining || e.doj),
+      'Date of Birth (YYYY-MM-DD)': parseSpreadsheetDateToIso(e.rawDateOfBirth || e.dateOfBirth || e.dob),
+      'Bank Name': cleanSpreadsheetText(e.bankName),
+      'Account Number': cleanSpreadsheetText(e.accountNumber),
+      'IFSC Code': cleanSpreadsheetText(e.ifscCode),
+      'PAN Card Number': cleanSpreadsheetText(e.pan),
+      'Aadhaar Card Number': cleanSpreadsheetText(e.aadhaarCardNumber),
+      'House Address': cleanSpreadsheetText(e.houseAddress),
+      'Status': e.status || 'active'
     }));
 
     const ws = XLSX.utils.json_to_sheet(exportRows);
+    formatExcelStringColumns(ws, ['Account Number', 'Aadhaar Card Number', 'Mobile']);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Employees Master');
-    XLSX.writeFile(wb, `Solarithm_Employees_${new Date().toISOString().split('T')[0]}.xlsx`);
+    XLSX.writeFile(wb, `Solarithm_Workforce_Roster_${new Date().toISOString().split('T')[0]}.xlsx`);
     showToast('Employee directory exported to Excel!', 'success');
   };
 
@@ -581,9 +738,19 @@ export default function EmployeeDirectory({
           <input
             type="file"
             ref={fileInputRef}
+            onChange={handleFileUpload}
+            accept=".xlsx,.xls,.csv,.json"
             className="hidden"
             id="excel-employee-import-input"
           />
+
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3.5 py-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-sm"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Import Excel</span>
+          </button>
 
           <button
             onClick={handleDownloadTemplate}
@@ -700,20 +867,20 @@ export default function EmployeeDirectory({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center space-x-1.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-1.5 text-xs">
-            <Filter className="w-3.5 h-3.5 text-[#D4AF37]" />
-            <select
+          <div className="flex items-center space-x-2">
+            <Filter className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+            <SearchableSelect
+              compact
+              className="w-48"
               value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="bg-transparent text-gray-800 dark:text-gray-200 focus:outline-none cursor-pointer pr-1 text-xs"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">All Departments</option>
-              {DEPARTMENT_PRESETS.map((dept) => (
-                <option key={dept} value={dept} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                  {dept}
-                </option>
-              ))}
-            </select>
+              onChange={setDepartmentFilter}
+              options={[
+                { value: 'all', label: 'All Departments' },
+                ...DEPARTMENT_PRESETS.map((dept) => ({ value: dept, label: dept }))
+              ]}
+              placeholder="All Departments"
+              searchPlaceholder="Search department..."
+            />
           </div>
         </div>
       </div>
@@ -837,32 +1004,34 @@ export default function EmployeeDirectory({
 
       {/* Comprehensive Edit/Add Employee Modal (All 5 Sections) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl max-w-3xl w-full p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto transition-colors">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+          <div className="relative w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl transition-colors">
             {/* Modal Header */}
-            <div className="flex justify-between items-center border-b border-gray-200 dark:border-[#333333] pb-3.5">
+            <div className="shrink-0 flex justify-between items-center px-5 py-3.5 border-b border-gray-200 dark:border-[#333333] bg-gray-50/70 dark:bg-[#181818]">
               <div className="flex items-center space-x-3">
                 <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
                   <Users className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                  <h3 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
                     {editingEmployee ? `Edit ${formatIndianName(editingEmployee.name)}` : 'Add New Employee'}
                   </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
                     Comprehensive HR records, department attribution, statutory IDs, and banking configurations.
                   </p>
                 </div>
               </div>
-              <button 
-                onClick={() => setIsModalOpen(false)} 
-                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors"
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-[#2A2A2A] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEmployee} className="space-y-5 text-xs">
+            <form onSubmit={handleSaveEmployee} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
               {/* Section 1: Personal & Contact */}
               <div className="space-y-3">
                 <div className="flex items-center space-x-2 border-b border-gray-100 dark:border-[#2A2A2A] pb-1.5">
@@ -979,50 +1148,52 @@ export default function EmployeeDirectory({
                     <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                       System Role
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.role}
-                      onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                    >
-                      <option value="employee">Employee</option>
-                      <option value="designer">Designer</option>
-                      <option value="sales">Sales</option>
-                      <option value="partner">Partner</option>
-                      <option value="owner">Owner</option>
-                    </select>
+                      onChange={(val) => setFormData({ ...formData, role: val })}
+                      options={[
+                        { value: 'employee', label: 'Employee' },
+                        { value: 'designer', label: 'Designer' },
+                        { value: 'sales', label: 'Sales' },
+                        { value: 'partner', label: 'Partner' },
+                        { value: 'owner', label: 'Owner' }
+                      ]}
+                      placeholder="Select system role..."
+                      searchPlaceholder="Search role..."
+                    />
                   </div>
 
                   <div>
                     <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                       Employment Status
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.status}
-                      onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                    >
-                      <option value="active">Active</option>
-                      <option value="inactive">Inactive</option>
-                      <option value="on_leave">On Leave</option>
-                    </select>
+                      onChange={(val) => setFormData({ ...formData, status: val })}
+                      options={[
+                        { value: 'active', label: 'Active' },
+                        { value: 'inactive', label: 'Inactive' },
+                        { value: 'on_leave', label: 'On Leave' }
+                      ]}
+                      placeholder="Select status..."
+                      searchPlaceholder="Search status..."
+                    />
                   </div>
 
                   <div className="md:col-span-4">
                     <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                       Department
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.department}
-                      onChange={(e) => setFormData({ ...formData, department: e.target.value })}
-                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                    >
-                      {DEPARTMENT_PRESETS.map((dept) => (
-                        <option key={dept} value={dept}>
-                          {dept}
-                        </option>
-                      ))}
-                      <option value="custom">Other / Custom Department...</option>
-                    </select>
+                      onChange={(val) => setFormData({ ...formData, department: val })}
+                      options={[
+                        ...DEPARTMENT_PRESETS.map((dept) => ({ value: dept, label: dept })),
+                        { value: 'custom', label: 'Other / Custom Department...' }
+                      ]}
+                      placeholder="Select department..."
+                      searchPlaceholder="Search department..."
+                    />
 
                     {formData.department === 'custom' && (
                       <input
@@ -1097,18 +1268,17 @@ export default function EmployeeDirectory({
                     <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                       Bank Name
                     </label>
-                    <select
+                    <SearchableSelect
                       value={formData.bankName}
-                      onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
-                      className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                    >
-                      {BANK_PRESETS.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                      <option value="custom">Other / Custom Bank...</option>
-                    </select>
+                      onChange={(val) => setFormData((prev) => ({ ...prev, bankName: val }))}
+                      clearable
+                      options={[
+                        ...BANK_PRESETS.map((b) => ({ value: b, label: b })),
+                        { value: 'custom', label: 'Other / Custom Bank...' }
+                      ]}
+                      placeholder="Select bank..."
+                      searchPlaceholder="Search bank..."
+                    />
                     {formData.bankName === 'custom' && (
                       <input
                         type="text"
@@ -1225,10 +1395,11 @@ export default function EmployeeDirectory({
                     />
                   </div>
                 </div>
+                </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="flex justify-end gap-2.5 pt-4 border-t border-gray-200 dark:border-[#333333]">
+              <div className="shrink-0 px-5 py-3 border-t border-gray-200 dark:border-[#333333] bg-gray-50/80 dark:bg-[#181818] flex justify-end gap-2.5">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
@@ -1250,6 +1421,121 @@ export default function EmployeeDirectory({
           </div>
         </div>
       )}
+
+      {/* Bulk Roster Import Preview Modal */}
+      {isImportModalOpen && (() => {
+        const importedEmailSet = new Set(importedRows.map((r) => String(r.email || '').toLowerCase()).filter(Boolean));
+        const importedIdSet = new Set(importedRows.map((r) => String(r.empId || '').toUpperCase()).filter(Boolean));
+        const staleCount = normalizedEmployees.filter((emp) => {
+          const empIdUpper = String(emp.empId || '').toUpperCase();
+          const emailLower = String(emp.email || '').toLowerCase();
+          return !importedIdSet.has(empIdUpper) && (!emailLower || !importedEmailSet.has(emailLower));
+        }).length;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm">
+            <div className="relative w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden bg-white dark:bg-[#161616] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl">
+              <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-gray-200 dark:border-[#2A2A2A]">
+                <div className="flex items-center space-x-2.5">
+                  <FileSpreadsheet className="w-5 h-5 text-cyan-500" />
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                    Preview Roster Import ({importedRows.length} Rows)
+                  </h3>
+                </div>
+                <button
+                  onClick={() => {
+                    setIsImportModalOpen(false);
+                    setReplaceEntireRoster(false);
+                  }}
+                  className="text-gray-400 hover:text-gray-700 dark:hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+                <p className="text-xs text-gray-600 dark:text-gray-400">
+                  Review mapped staff records before committing atomic writes to Firestore. Existing duplicates sharing the same work or personal email are merged into the canonical Employee ID.
+                </p>
+
+                <label className="flex items-start space-x-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={replaceEntireRoster}
+                    onChange={(e) => setReplaceEntireRoster(e.target.checked)}
+                    className="mt-0.5 rounded border-amber-500/50 text-[#D4AF37] focus:ring-[#D4AF37]"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-amber-700 dark:text-amber-300">
+                      Replace Entire Roster (Sync with Excel)
+                    </div>
+                    <p className="text-gray-700 dark:text-gray-300 mt-0.5">
+                      Remove any existing staff records in Firestore that are NOT in this Excel file
+                      {staleCount > 0 ? ` (${staleCount} unlinked/stale record(s) outside this sheet)` : ''}, so Firestore matches your master roster 1:1.
+                    </p>
+                  </div>
+                </label>
+
+                <div className="overflow-x-auto border border-gray-200 dark:border-[#2E2E2E] rounded-xl">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gray-100 dark:bg-[#1E1E1E] text-gray-600 dark:text-gray-400 border-b border-gray-200 dark:border-[#2E2E2E]">
+                        <th className="p-2.5">Emp ID</th>
+                        <th className="p-2.5">Name</th>
+                        <th className="p-2.5">Official Work Email</th>
+                        <th className="p-2.5">Role</th>
+                        <th className="p-2.5">Department</th>
+                        <th className="p-2.5">Basic</th>
+                        <th className="p-2.5">DOJ</th>
+                        <th className="p-2.5">DOB</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-[#242424] text-gray-800 dark:text-gray-300">
+                      {importedRows.map((r, i) => (
+                        <tr key={i} className="hover:bg-gray-50 dark:hover:bg-[#1D1D1D]">
+                          <td className="p-2.5 font-mono text-[#D4AF37] whitespace-nowrap">{r.empId}</td>
+                          <td className="p-2.5 font-semibold whitespace-nowrap">{r.name}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.email || '—'}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.role}</td>
+                          <td className="p-2.5 whitespace-nowrap">{r.department}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">₹{r.basic}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfJoining || '—'}</td>
+                          <td className="p-2.5 font-mono whitespace-nowrap">{r.dateOfBirth || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="shrink-0 flex items-center justify-end space-x-3 px-5 py-3.5 border-t border-gray-200 dark:border-[#2A2A2A] bg-gray-50 dark:bg-[#181818]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsImportModalOpen(false);
+                    setReplaceEntireRoster(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-300 bg-gray-200 dark:bg-[#222222] hover:bg-gray-300 dark:hover:bg-[#2C2C2C]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={handleExecuteImport}
+                  className="px-5 py-2 rounded-xl text-xs font-bold text-black bg-[#D4AF37] hover:bg-[#e5be42] transition-all disabled:opacity-50"
+                >
+                  {isImporting
+                    ? 'Syncing...'
+                    : replaceEntireRoster
+                    ? `Sync & Replace (${importedRows.length} Records)`
+                    : `Commit ${importedRows.length} Records`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

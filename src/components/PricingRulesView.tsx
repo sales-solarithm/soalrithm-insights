@@ -37,6 +37,7 @@ import {
   normalizeCategoryKey,
   resolveCanonicalCategory
 } from '@/src/lib/taxonomyService';
+import SearchableSelect from './SearchableSelect';
 
 export interface PricingRulesViewProps {
   pricingRules?: any[];
@@ -458,23 +459,15 @@ export default function PricingRulesView({
             >
               CATEGORY / TIER
             </label>
-            <div className="relative">
-              <select
-                id="pricing-category-select"
-                value={selectedCategory}
-                onChange={(e) => handleCategoryChange(e.target.value)}
-                className="w-full text-base font-medium py-3 px-4 min-h-[48px] bg-gray-50 dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100 border border-gray-300 dark:border-neutral-700 rounded-lg focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer outline-none"
-              >
-                <option value="" className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-500 dark:text-neutral-400">
-                  Select Category / Tier ({availableCategories.length})
-                </option>
-                {availableCategories.map((cat) => (
-                  <option key={cat} value={cat} className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100">
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SearchableSelect
+              id="pricing-category-select"
+              value={selectedCategory}
+              onChange={handleCategoryChange}
+              allOptionLabel={`Select Category / Tier (${availableCategories.length})`}
+              options={availableCategories.map((cat) => ({ value: cat, label: cat }))}
+              searchPlaceholder="Search category / tier..."
+              clearable
+            />
             <p className="text-[11px] text-gray-500 dark:text-neutral-400 mt-1.5 font-mono">
               {selectedCategory ? `Active Tier: ${selectedCategory}` : 'Derived dynamically from Firestore pricing rules'}
             </p>
@@ -488,30 +481,22 @@ export default function PricingRulesView({
             >
               SCOPE OF WORK
             </label>
-            <div className="relative">
-              <select
-                id="pricing-scope-select"
-                value={selectedScope}
-                onChange={(e) => handleScopeChange(e.target.value)}
-                disabled={!selectedCategory}
-                className={`w-full text-base font-medium py-3 px-4 min-h-[48px] bg-gray-50 dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100 border border-gray-300 dark:border-neutral-700 rounded-lg focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer outline-none ${
-                  !selectedCategory ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-neutral-800 text-gray-400 dark:text-neutral-500' : ''
-                }`}
-              >
-                <option value="" className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-500 dark:text-neutral-400">
-                  {selectedCategory
-                    ? availableScopes.length > 0
-                      ? `Select Scope (${availableScopes.length})`
-                      : 'No scopes configured for this tier'
-                    : '1. Select Category / Tier first'}
-                </option>
-                {availableScopes.map((scope) => (
-                  <option key={scope} value={scope} className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100">
-                    {scope}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SearchableSelect
+              id="pricing-scope-select"
+              value={selectedScope}
+              onChange={handleScopeChange}
+              disabled={!selectedCategory}
+              allOptionLabel={
+                selectedCategory
+                  ? availableScopes.length > 0
+                    ? `Select Scope (${availableScopes.length})`
+                    : 'No scopes configured for this tier'
+                  : '1. Select Category / Tier first'
+              }
+              options={availableScopes.map((scope) => ({ value: scope, label: scope }))}
+              searchPlaceholder="Search scope of work..."
+              clearable
+            />
             <p className="text-[11px] text-gray-500 dark:text-neutral-400 mt-1.5 font-mono">
               {selectedScope
                 ? `Resolved Scope: ${selectedScope}`
@@ -529,28 +514,20 @@ export default function PricingRulesView({
             >
               SUB-SERVICE
             </label>
-            <div className="relative">
-              <select
-                id="pricing-subservice-select"
-                value={selectedSubService}
-                onChange={(e) => setSelectedSubService(e.target.value)}
-                disabled={!selectedScope}
-                className={`w-full text-base font-medium py-3 px-4 min-h-[48px] bg-gray-50 dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100 border border-gray-300 dark:border-neutral-700 rounded-lg focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer outline-none ${
-                  !selectedScope ? 'opacity-50 cursor-not-allowed border-gray-200 dark:border-neutral-800 text-gray-400 dark:text-neutral-500' : ''
-                }`}
-              >
-                <option value="" className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-500 dark:text-neutral-400">
-                  {selectedScope
-                    ? `Select Sub-Service (${availableSubServices.length})`
-                    : '2. Select Scope of Work first'}
-                </option>
-                {availableSubServices.map((sub) => (
-                  <option key={sub} value={sub} className="text-base py-2.5 bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-neutral-100">
-                    {sub}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SearchableSelect
+              id="pricing-subservice-select"
+              value={selectedSubService}
+              onChange={setSelectedSubService}
+              disabled={!selectedScope}
+              allOptionLabel={
+                selectedScope
+                  ? `Select Sub-Service (${availableSubServices.length})`
+                  : '2. Select Scope of Work first'
+              }
+              options={availableSubServices.map((sub) => ({ value: sub, label: sub }))}
+              searchPlaceholder="Search sub-service..."
+              clearable
+            />
             <p className="text-[11px] text-gray-500 dark:text-neutral-400 mt-1.5 font-mono">
               {selectedSubService
                 ? `Active Sub-Service: ${selectedSubService}`
@@ -709,14 +686,17 @@ export default function PricingRulesView({
                           onChange={(e) => setCalcCapacity(Math.max(1, parseFloat(e.target.value) || 0))}
                           className="w-full bg-white dark:bg-[#121212] border border-r-0 border-gray-300 dark:border-[#333333] rounded-l-lg px-3 py-1.5 text-xs font-mono font-bold text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
                         />
-                        <select
+                        <SearchableSelect
+                          compact
+                          className="w-20"
                           value={calcUnit}
-                          onChange={(e) => setCalcUnit(e.target.value as 'KW' | 'MW')}
-                          className="bg-gray-100 dark:bg-[#252525] border border-gray-300 dark:border-[#333333] rounded-r-lg px-2.5 py-1.5 text-xs font-bold text-gray-700 dark:text-gray-300 focus:outline-none"
-                        >
-                          <option value="KW">kW</option>
-                          <option value="MW">MW</option>
-                        </select>
+                          onChange={(val) => setCalcUnit(val as 'KW' | 'MW')}
+                          options={[
+                            { value: 'KW', label: 'kW' },
+                            { value: 'MW', label: 'MW' }
+                          ]}
+                          searchPlaceholder="Unit..."
+                        />
                       </div>
                     </div>
 
@@ -950,14 +930,15 @@ export default function PricingRulesView({
                   <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1 uppercase text-[10px]">
                     Rate Model
                   </label>
-                  <select
+                  <SearchableSelect
                     value={editingRule.priceType || 'Per kW'}
-                    onChange={(e) => setEditingRule({ ...editingRule, priceType: e.target.value })}
-                    className="w-full bg-white dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg p-2 text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="Per kW">Per kW</option>
-                    <option value="Fixed">Fixed Fee</option>
-                  </select>
+                    onChange={(val) => setEditingRule({ ...editingRule, priceType: val })}
+                    options={[
+                      { value: 'Per kW', label: 'Per kW' },
+                      { value: 'Fixed', label: 'Fixed Fee' }
+                    ]}
+                    searchPlaceholder="Rate model..."
+                  />
                 </div>
               </div>
 

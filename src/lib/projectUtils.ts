@@ -30,7 +30,9 @@ export const SCOPE_LABELS: Record<string, string> = {
 
 export { 
   resolveCompoundScope, 
-  getCompoundScopeBreakdown 
+  getCompoundScopeBreakdown,
+  normalizeScopeForComparison,
+  toCanonicalScopeDisplay
 } from './taxonomyService';
 
 /**
@@ -236,6 +238,47 @@ export function getProjectDate(project: any): Date | null {
 }
 
 /**
+ * Strict ISO YYYY-MM-DD formatter that safely handles Firestore Timestamps
+ * (.toDate(), .seconds, ._seconds), Date objects, and strings without ever
+ * leaking "[object Object]".
+ */
+export function formatSafeIsoDate(val: any): string {
+  if (val === null || val === undefined || val === '') return '';
+  try {
+    if (typeof val?.toDate === 'function') {
+      const d = val.toDate();
+      return d instanceof Date && !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
+    }
+    if (typeof val?.seconds === 'number') {
+      const d = new Date(val.seconds * 1000);
+      return !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
+    }
+    if (typeof val?._seconds === 'number') {
+      const d = new Date(val._seconds * 1000);
+      return !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
+    }
+    if (val instanceof Date) {
+      return !isNaN(val.getTime()) ? val.toISOString().split('T')[0] : '';
+    }
+    if (typeof val === 'string') {
+      if (val.includes('[object Object]')) return '';
+      const trimmed = val.trim();
+      if (!trimmed) return '';
+      if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.split('T')[0];
+      const parsed = new Date(trimmed);
+      return !isNaN(parsed.getTime()) ? parsed.toISOString().split('T')[0] : trimmed.split('T')[0];
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const d = val < 1e11 ? new Date(val * 1000) : new Date(val);
+      return !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : '';
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Formats dates safely for HTML inputs or tabular presentation.
  * Supports 'input' (YYYY-MM-DD), 'slash' (DD/MM/YYYY), and 'display' (DD MMM YYYY).
  */
@@ -348,84 +391,44 @@ export function formatIndianName(rawName: string | undefined | null): string {
 }
 
 /**
- * Enhanced Employee Lookup by Email:
- * Resolves user from `users` collection matching email, personalEmail, personalEmailAddress, authEmail,
- * or matching email handle prefix.
- * Preserves '(Owner)' tags for authorized executive owners, maps 'Jay Jalpa' to 'Jay Shah', and cleanly formats handles.
+ * Strict Employee Lookup by Email / ID / UID:
+ * Resolves user from live `users` / `employees` records matching email, officialWorkEmail,
+ * workEmail, officialEmail, personalEmail, personalEmailAddress, authEmail, employeeId/empId, uid/authUid, or id.
+ * Returns the exact stored Firestore name without email-handle guessing or hardcoded fallbacks.
  */
 export function getEmployeeNameEnhanced(
   email: string | undefined | null,
   users: any[] = []
 ): string {
   if (!email || !String(email).trim()) return 'Unassigned';
-  const cleanEmail = String(email).trim().toLowerCase();
-  const handlePrefix = cleanEmail.split('@')[0].replace(/[0-9_.]/g, '');
+  const rawIdentifier = String(email).trim();
+  const cleanIdentifier = rawIdentifier.toLowerCase();
 
   const user = (users || []).find((u) => {
     if (!u) return false;
-    const uEmail = String(u.email || '').toLowerCase().trim();
-    const uPersonal = String(u.personalEmail || '').toLowerCase().trim();
-    const uPersonalAddr = String(u.personalEmailAddress || '').toLowerCase().trim();
-    const uAuth = String(u.authEmail || '').toLowerCase().trim();
-
-    if (
-      (uEmail && uEmail === cleanEmail) ||
-      (uPersonal && uPersonal === cleanEmail) ||
-      (uPersonalAddr && uPersonalAddr === cleanEmail) ||
-      (uAuth && uAuth === cleanEmail)
-    ) {
-      return true;
-    }
-
-    // Match by email handle prefix (e.g. deepdavara.23 -> deepdavara)
-    const uHandlePrefix = uEmail.split('@')[0].replace(/[0-9_.]/g, '');
-    if (uHandlePrefix && handlePrefix && uHandlePrefix === handlePrefix) {
-      return true;
-    }
-
-    return false;
+    const candidates = [
+      u.email,
+      u.officialWorkEmail,
+      u.workEmail,
+      u.officialEmail,
+      u.personalEmail,
+      u.personalEmailAddress,
+      u.authEmail,
+      u.employeeId,
+      u.empId,
+      u.uid,
+      u.authUid,
+      u.id
+    ];
+    return candidates.some((val) => val && String(val).trim().toLowerCase() === cleanIdentifier);
   });
 
-  const isOwner =
-    user?.role === 'owner' ||
-    user?.assignedRole === 'owner' ||
-    String(user?.designation || '').toLowerCase().includes('owner') ||
-    cleanEmail === 'connect@solarithmdesign.com' ||
-    cleanEmail === 'owner@solarithmdesign.com' ||
-    cleanEmail.startsWith('owner@') ||
-    cleanEmail.includes('solarithm owner') ||
-    cleanEmail.includes('jayshah') ||
-    cleanEmail.includes('jayjalpa') ||
-    cleanEmail.includes('deepdavara');
-
-  let resolvedName = user?.name || user?.displayName || user?.fullName || '';
-
-  // If found in Firestore records, return authentic name directly without mutation
-  if (resolvedName && resolvedName.trim()) {
-    return resolvedName.trim();
+  const resolvedName = user?.name || user?.displayName || user?.employeeName || user?.fullName || '';
+  if (resolvedName && String(resolvedName).trim()) {
+    return String(resolvedName).trim();
   }
 
-  // Fallback for known company leaders if not found in users list
-  if (cleanEmail === 'owner@solarithmdesign.com' || cleanEmail.includes('solarithm owner') || cleanEmail.startsWith('owner@')) {
-    return 'Solarithm Owner';
-  } else if (cleanEmail.includes('deepdavara')) {
-    return 'Deep Davara';
-  } else if (cleanEmail.includes('jayshah') || cleanEmail.includes('jayjalpa') || cleanEmail === 'connect@solarithmdesign.com') {
-    return 'Jay Shah';
-  } else if (cleanEmail.includes('prathamsolanke') || cleanEmail.includes('prathamsolanki')) {
-    return 'Solanke Pratham';
-  } else if (cleanEmail.includes('kaushilparmar')) {
-    return 'Parmar Kaushil';
-  } else if (cleanEmail.includes('hastisavani')) {
-    return 'Savani Hasti';
-  } else if (cleanEmail.includes('sheladiyaom')) {
-    return 'Sheladiya Om';
-  }
-
-  // Cleanly format email handle (e.g. deepdavara.23 -> Deep Davara)
-  const rawHandle = cleanEmail.split('@')[0].replace(/[0-9]+/g, '');
-  const tokens = rawHandle.split(/[._-]+/).filter(Boolean);
-  return tokens.map(t => toTitleCase(t)).join(' ') || cleanEmail;
+  return rawIdentifier;
 }
 
 /**
@@ -712,17 +715,27 @@ export function buildClientSalesOptions(
 ): SalesRepSummary[] {
   const repMap = new Map<string, { name: string; emails: Set<string>; userMatched: boolean }>();
 
-  // 1. Scan registered users for Sales department/role OR executive owner role
+  // 1. Scan active registered users for Sales department/role OR executive owner/partner role
   (users || []).forEach((u) => {
     if (!u) return;
+    const status = String(u.status || '').toLowerCase().trim();
+    if (status === 'inactive' || u.active === false) return;
+
     const dept = String(u.department || u.dept || '').toLowerCase();
-    const role = String(u.role || '').toLowerCase();
-    const isOwner = role === 'owner' || String(u.designation || '').toLowerCase().includes('owner');
-    const isSales = dept.includes('sales') || role.includes('sales') || isOwner;
+    const role = String(u.role || u.assignedRole || '').toLowerCase();
+    const desig = String(u.designation || '').toLowerCase();
+    const isOwner =
+      role === 'owner' ||
+      desig.includes('owner') ||
+      desig.includes('co-founder') ||
+      desig.includes('partner');
+    const isSales = dept.includes('sales') || dept.includes('business') || role.includes('sales') || desig.includes('sales') || isOwner;
 
     const candidateEmails: string[] = [
       u.email,
+      u.officialWorkEmail,
       u.workEmail,
+      u.officialEmail,
       u.personalEmail,
       u.personalEmailAddress,
       u.authEmail
@@ -731,7 +744,7 @@ export function buildClientSalesOptions(
     const nonGenericEmails = candidateEmails.filter((e) => !isGenericSalesEmail(e));
 
     if (isSales && nonGenericEmails.length > 0) {
-      const rawName = u.name || u.displayName || u.fullName || getEmployeeNameEnhanced(nonGenericEmails[0], users);
+      const rawName = u.name || u.displayName || u.employeeName || u.fullName || getEmployeeNameEnhanced(nonGenericEmails[0], users);
       const cleanName = formatTwoPartName(rawName);
 
       if (cleanName && !isGenericSalesName(cleanName)) {
@@ -747,33 +760,13 @@ export function buildClientSalesOptions(
     }
   });
 
-  // 1b. Seed default executive owners who originate sales
-  const defaultOwners = [
-    { name: 'Jay Shah', emails: ['connect@solarithmdesign.com', 'jayshah.03@solarithmdesign.com', 'jayjalpa2002@gmail.com'] },
-    { name: 'Deep Davara', emails: ['deepdavara.23@solarithmdesign.com'] },
-    { name: 'Solarithm Owner', emails: ['owner@solarithmdesign.com'] }
-  ];
-  defaultOwners.forEach((defOwner) => {
-    const key = defOwner.name.toLowerCase();
-    if (!repMap.has(key)) {
-      repMap.set(key, {
-        name: defOwner.name,
-        emails: new Set(defOwner.emails),
-        userMatched: true
-      });
-    } else {
-      const entry = repMap.get(key)!;
-      defOwner.emails.forEach(e => entry.emails.add(e));
-    }
-  });
-
   // 2. Scan clients to discover assigned sales representatives
   (clients || []).forEach((c) => {
     if (!c) return;
     const rawSales = (c.salesPersonEmail || c.salesEmail || c.assignedSales || c.salesPersonName || '').trim();
     if (!rawSales || isGenericSalesEmail(rawSales)) return;
 
-    // Resolve name
+    // Resolve name from live users
     const resolvedFull = getEmployeeNameEnhanced(rawSales, users);
     const cleanName = formatTwoPartName(resolvedFull);
     if (!cleanName || isGenericSalesName(cleanName)) return;
@@ -791,19 +784,35 @@ export function buildClientSalesOptions(
 
     // Match with user in `users` to attach all associated personal/work emails
     const matchedUser = (users || []).find((u) => {
-      const uEmails = [u.email, u.workEmail, u.personalEmail, u.personalEmailAddress, u.authEmail]
+      const uEmails = [
+        u.email,
+        u.officialWorkEmail,
+        u.workEmail,
+        u.officialEmail,
+        u.personalEmail,
+        u.personalEmailAddress,
+        u.authEmail
+      ]
         .filter(Boolean)
         .map((e: string) => String(e).toLowerCase().trim());
       if (rawSales.includes('@') && uEmails.includes(rawSales.toLowerCase().trim())) {
         return true;
       }
-      const uClean = formatTwoPartName(u.name || u.displayName || u.fullName);
+      const uClean = formatTwoPartName(u.name || u.displayName || u.employeeName || u.fullName);
       return uClean.toLowerCase() === key || areIndianNamesMatching(uClean, cleanName);
     });
 
     if (matchedUser) {
       entry.userMatched = true;
-      [matchedUser.email, matchedUser.workEmail, matchedUser.personalEmail, matchedUser.personalEmailAddress, matchedUser.authEmail]
+      [
+        matchedUser.email,
+        matchedUser.officialWorkEmail,
+        matchedUser.workEmail,
+        matchedUser.officialEmail,
+        matchedUser.personalEmail,
+        matchedUser.personalEmailAddress,
+        matchedUser.authEmail
+      ]
         .filter(Boolean)
         .forEach((e: string) => {
           const eClean = String(e).toLowerCase().trim();
@@ -841,12 +850,21 @@ export function buildClientSalesOptions(
         clientCount: count
       };
     })
-    // Include all sales representatives that have clients OR are official sales dept members OR executive owners
-    .filter((rep) => rep.clientCount > 0 || rep.name.includes('(Owner)') || (users || []).some((u) => {
+    // Include all sales representatives that have clients OR are active sales dept members OR executive owners
+    .filter((rep) => rep.clientCount > 0 || (users || []).some((u) => {
+      const status = String(u.status || '').toLowerCase().trim();
+      if (status === 'inactive' || u.active === false) return false;
       const dept = String(u.department || u.dept || '').toLowerCase();
-      const role = String(u.role || '').toLowerCase();
-      const isSales = dept.includes('sales') || role.includes('sales') || role === 'owner';
-      const uName = formatTwoPartName(u.name || u.displayName || u.fullName);
+      const role = String(u.role || u.assignedRole || '').toLowerCase();
+      const desig = String(u.designation || '').toLowerCase();
+      const isSales =
+        dept.includes('sales') ||
+        dept.includes('business') ||
+        role.includes('sales') ||
+        role === 'owner' ||
+        desig.includes('owner') ||
+        desig.includes('co-founder');
+      const uName = formatTwoPartName(u.name || u.displayName || u.employeeName || u.fullName);
       return isSales && (uName.toLowerCase() === rep.name.toLowerCase() || areIndianNamesMatching(uName, rep.name));
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -1030,26 +1048,50 @@ export const formatINR = formatCurrency;
  */
 export function toCanonicalScopeKey(scopeName: string): string {
   if (!scopeName) return 'scope';
-  const lower = scopeName.toLowerCase().trim();
+  const lower = scopeName.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-  // 1. Compound Scopes FIRST (Prevents "PRE-DESIGN + CEIG + IFP" from being truncated to singular "preDesign")
-  if (lower.includes('pre') && lower.includes('pvsyst') && lower.includes('ceig')) return 'preDesignPvsystCeigIfp';
-  if (lower.includes('post') && lower.includes('pvsyst') && lower.includes('ceig')) return 'postDesignPvsystCeigIfp';
-  if (lower.includes('pre') && lower.includes('ceig')) return 'preDesignCeigIfp';
-  if (lower.includes('post') && lower.includes('ceig')) return 'postDesignCeigIfp';
-  if (lower.includes('pre') && lower.includes('pvsyst')) return 'preDesignPvsyst';
-  if (lower.includes('post') && lower.includes('pvsyst')) return 'postDesignPvsyst';
+  const hasCeig = /\bceig\b/.test(lower);
+  const hasCeiLayouts = !hasCeig && /\bcei(\s+layouts?)?\b/.test(lower);
+  const hasIfp = /\bifp\b/.test(lower);
+  const hasPre = /\bpre\s*design\b/.test(lower) || /\bpredesign\b/.test(lower);
+  const hasPost = /\bpost\s*design\b/.test(lower) || /\bpostdesign\b/.test(lower);
+  const hasPvsyst = /\bpv\s*syst\b/.test(lower);
 
-  // 2. Individual Singular Scopes
-  if (lower.includes('predesign') || lower.includes('pre-design') || lower.includes('pre design')) return 'preDesign';
-  if (lower.includes('postdesign') || lower.includes('post-design') || lower.includes('post design')) return 'postDesign';
-  if (lower.includes('pvsyst') || lower.includes('pv-syst') || lower.includes('pv syst')) return 'pvsyst';
-  if (lower.includes('ceig')) return 'ceig';
-  if (lower.includes('ifp')) return 'ifp';
+  // 1. Explicit Compound Scopes FIRST
+  if (lower.includes('+')) {
+    if (hasPre && hasPvsyst && hasCeig) return 'preDesignPvsystCeigIfp';
+    if (hasPost && hasPvsyst && hasCeig) return 'postDesignPvsystCeigIfp';
+    if (hasPre && hasCeiLayouts && hasIfp) return 'preDesignCeiLayoutsIfpProcess';
+    if (hasPre && hasCeig) return 'preDesignCeigIfp';
+    if (hasPost && hasCeig) return 'postDesignCeigIfp';
+    if (hasCeiLayouts && hasIfp) return 'ceiLayoutsIfpProcess';
+    if (hasCeig && hasIfp) return 'ceigIfp';
+    if (hasPre && hasPvsyst) return 'preDesignPvsyst';
+    if (hasPost && hasPvsyst) return 'postDesignPvsyst';
+
+    const segmentKeys = lower
+      .split('+')
+      .map((part) => toCanonicalScopeKey(part.trim()))
+      .filter(Boolean);
+    if (segmentKeys.length > 0) {
+      return segmentKeys[0] + segmentKeys.slice(1).map((k) => k.charAt(0).toUpperCase() + k.slice(1)).join('');
+    }
+  }
+
+  // 2. Specific Multi-word / Variant Singular Scopes
+  if (hasPre && lower.includes('apartment')) return 'preDesignApartment';
+  if (lower.includes('detail design package 1')) return 'detailDesignPackage1';
+  if (lower.includes('detail design package 2')) return 'detailDesignPackage2Staad';
+
+  // 3. Individual Singular Scopes
+  if (hasPre) return 'preDesign';
+  if (hasPost) return 'postDesign';
+  if (hasPvsyst) return 'pvsyst';
+  if (hasCeig) return 'ceig';
+  if (hasCeiLayouts) return 'ceiLayouts';
+  if (hasIfp) return 'ifp';
   if (
     lower.includes('detail design') ||
-    lower.includes('detail_design') ||
-    lower.includes('detail-design') ||
     lower.includes('detailed') ||
     lower.includes('detail engineering') ||
     lower.includes('detailed engineering') ||
@@ -1059,14 +1101,13 @@ export function toCanonicalScopeKey(scopeName: string): string {
   if (lower.includes('sld') || lower.includes('single line')) return 'sld';
   if (lower.includes('bom') || lower.includes('bill of materials')) return 'bom';
   if (lower.includes('stamp')) return 'peStamping';
-  if (lower.includes('as-built') || lower.includes('asbuilt')) return 'asBuilt';
+  if (lower.includes('as built') || lower.includes('asbuilt')) return 'asBuilt';
   if (lower.includes('interconnection')) return 'interconnection';
   if (lower.includes('pipe')) return 'pipeCalculation';
-  if (lower.includes('ga layout') || lower.includes('ga_layout') || lower === 'ga' || lower.includes('ga drawing') || lower.includes('ga drawings')) return 'gaLayout';
-  if (lower.includes('cei')) return 'ceiLayouts';
+  if (lower.includes('ga layout') || lower === 'ga' || lower.includes('ga drawing') || lower.includes('ga drawings')) return 'gaLayout';
 
-  const clean = lower.replace(/[^a-z0-9\s_-]/g, '');
-  const parts = clean.split(/[\s_-]+/).filter(Boolean);
+  const clean = lower.replace(/[^a-z0-9\s]/g, '');
+  const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'scope';
   if (parts.length === 1) return parts[0];
   return parts[0] + parts.slice(1).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('');
@@ -1193,6 +1234,80 @@ export function buildUpgradeRecordIfChanged(
 // ============================================================================
 // 8. ROBUST PRICING SLAB ENGINE & FRACTIONAL CAPACITY RESOLUTION (Audit REQ-04)
 // ============================================================================
+
+/**
+ * Parses numeric capacity bounds (in kW) and open-ended `ABOVE` / `>` flag from a capacity slab label.
+ */
+export function parseCapacityRangeBounds(
+  capacityRange: string,
+  unit?: string
+): { minKw: number; maxKw: number; isAbove: boolean; isFlat: boolean } {
+  const range = String(capacityRange || '').toUpperCase().trim();
+  const unitUpper = String(unit || 'KW').toUpperCase().trim();
+
+  const hasExplicitMw = /\bMWP?\b/.test(range);
+  const hasExplicitW = /\bWATTS?\b|\bWP?\b/.test(range) && !/\bKWP?\b/.test(range) && !hasExplicitMw;
+  const multiplier = hasExplicitMw || (!/\bKWP?\b/.test(range) && unitUpper === 'MW')
+    ? 1000
+    : hasExplicitW || (!/\bKWP?\b/.test(range) && unitUpper === 'W')
+      ? 0.001
+      : 1;
+
+  if (!range || range === 'ALL CAPACITIES' || range === 'FIXED' || range === 'ALL') {
+    return { minKw: 0, maxKw: Infinity, isAbove: false, isFlat: true };
+  }
+
+  if (range.includes('ABOVE') || range.includes('>') || /\d+\s*\+$/.test(range)) {
+    const num = parseFloat(range.replace(/[^\d.]/g, ''));
+    const minVal = !isNaN(num) ? num * multiplier : 0;
+    return { minKw: minVal, maxKw: Infinity, isAbove: true, isFlat: false };
+  }
+
+  if (/[-–—]/.test(range) || /\bTO\b/.test(range)) {
+    const parts = range.split(/[-–—]|\bTO\b/i);
+    const pMin = parseFloat((parts[0] || '').replace(/[^\d.]/g, ''));
+    const pMax = parseFloat((parts[1] || '').replace(/[^\d.]/g, ''));
+    const minVal = !isNaN(pMin) ? pMin * multiplier : 0;
+    const maxVal = !isNaN(pMax) ? pMax * multiplier : Infinity;
+    return { minKw: minVal, maxKw: maxVal, isAbove: false, isFlat: false };
+  }
+
+  if (range.includes('UP TO') || range.includes('UPTO') || range.includes('<')) {
+    const num = parseFloat(range.replace(/[^\d.]/g, ''));
+    return { minKw: 0, maxKw: !isNaN(num) ? num * multiplier : Infinity, isAbove: false, isFlat: false };
+  }
+
+  const single = parseFloat(range.replace(/[^\d.]/g, ''));
+  if (!isNaN(single)) {
+    return { minKw: 0, maxKw: single * multiplier, isAbove: false, isFlat: false };
+  }
+
+  return { minKw: 0, maxKw: Infinity, isAbove: false, isFlat: true };
+}
+
+/**
+ * Sorts capacity slab rows numerically by lower bound (`minKw`) ascending,
+ * with `ABOVE ...` / `>` slabs always placed last.
+ */
+export function sortCapacitySlabs<T extends { capacityRange?: string; range?: string; slab?: string; unit?: string }>(
+  slabs: T[]
+): T[] {
+  if (!Array.isArray(slabs)) return [];
+  return [...slabs].sort((a, b) => {
+    const labelA = String(a?.capacityRange || a?.range || a?.slab || '');
+    const labelB = String(b?.capacityRange || b?.range || b?.slab || '');
+    const boundsA = parseCapacityRangeBounds(labelA, a?.unit);
+    const boundsB = parseCapacityRangeBounds(labelB, b?.unit);
+
+    if (boundsA.isAbove !== boundsB.isAbove) {
+      return boundsA.isAbove ? 1 : -1;
+    }
+    if (boundsA.minKw !== boundsB.minKw) {
+      return boundsA.minKw - boundsB.minKw;
+    }
+    return boundsA.maxKw - boundsB.maxKw;
+  });
+}
 
 /**
  * Robust Capacity Slab Matcher with Fractional Boundary Support (Audit REQ-04).

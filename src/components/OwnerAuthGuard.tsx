@@ -10,7 +10,7 @@ interface OwnerAuthGuardProps {
 }
 
 export default function OwnerAuthGuard({ children }: OwnerAuthGuardProps) {
-  const { status, user, ownerProfile, authError, authNotice, signOut, refreshAuth } = useOwnerAuth();
+  const { status, user, ownerProfile, deniedEmail, deniedUid, detectedRole, authError, authNotice, signOut, refreshAuth } = useOwnerAuth();
 
   if (status === 'loading') {
     return (
@@ -42,9 +42,9 @@ export default function OwnerAuthGuard({ children }: OwnerAuthGuardProps) {
   return (
     <AccessDenied
       type="unauthorized"
-      userEmail={user?.email || ownerProfile?.email}
-      userId={user?.uid}
-      detectedRole={ownerProfile?.role || 'unregistered'}
+      userEmail={deniedEmail || user?.email || ownerProfile?.email}
+      userId={deniedUid || user?.uid || ownerProfile?.uid}
+      detectedRole={detectedRole || ownerProfile?.role || 'unregistered'}
       errorMessage={authError || 'This email is not registered in the Solarithm directory. Please contact your administrator.'}
       onSignOut={signOut}
       onRetry={async () => {

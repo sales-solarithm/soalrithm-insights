@@ -23,6 +23,11 @@ import {
   generatePlanDocId
 } from './PackagePlansMatrix';
 import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
+import {
   X,
   CheckCircle2,
   Building2,
@@ -42,6 +47,7 @@ import {
   TrendingUp,
   Receipt
 } from 'lucide-react';
+import SearchableSelect from './SearchableSelect';
 
 export interface ApproveClientModalProps {
   isOpen: boolean;
@@ -59,7 +65,7 @@ export default function ApproveClientModal({
   client,
   onApproved,
   currentUser,
-  pricingCategories: externalCategories = ['T1', 'T2', 'T3', 'T4'],
+  pricingCategories: externalCategories = [],
   pricingRules = []
 }: ApproveClientModalProps) {
   // Commercial Model: PER_KW or FIXED_PACKAGE
@@ -84,23 +90,40 @@ export default function ApproveClientModal({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  // Derived available tiers list
+  const { canonicalCategories } = useDynamicTaxonomy(pricingRules);
+
+  // Derived available tiers list strictly linked to Price Engine & canonical taxonomy
   const availableTiers = useMemo(() => {
-    const set = new Set<string>();
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
     if (externalCategories && externalCategories.length > 0) {
-      externalCategories.forEach((c) => set.add(c));
+      externalCategories.forEach(registerTier);
     }
     if (pricingRules && pricingRules.length > 0) {
-      pricingRules.forEach((r) => {
-        if (r.tier) set.add(r.tier);
-        if (r.pricingCategory) set.add(r.pricingCategory);
-      });
+      pricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
     }
-    if (set.size === 0) {
-      ['T1', 'T2', 'T3', 'T4'].forEach((t) => set.add(t));
+    if (client?.pricingCategory) {
+      registerTier(client.pricingCategory);
     }
-    return Array.from(set).sort();
-  }, [externalCategories, pricingRules]);
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, externalCategories, pricingRules, client?.pricingCategory]);
 
   // Synchronize initial client state when modal opens
   useEffect(() => {
@@ -118,16 +141,19 @@ export default function ApproveClientModal({
           setCustomUpfrontPrice(sp.upfrontPrice || 70000);
           setCustomBonusProjects(sp.bonusProjects || 0);
           if (sp.startDate) setPkgStartDate(sp.startDate);
-          if (sp.fallbackTier) setFallbackTier(sp.fallbackTier);
+          if (sp.fallbackTier) {
+            setFallbackTier(resolveCanonicalCategory(sp.fallbackTier, availableTiers) || 'T1');
+          }
         }
       } else {
         setCommercialModel('PER_KW');
       }
 
-      if (client.pricingCategory && availableTiers.includes(client.pricingCategory)) {
-        setSelectedTier(client.pricingCategory);
+      if (client.pricingCategory) {
+        const canonical = resolveCanonicalCategory(client.pricingCategory, availableTiers);
+        setSelectedTier(canonical || availableTiers[0] || 'T1');
       } else {
-        setSelectedTier('T1');
+        setSelectedTier(availableTiers[0] || 'T1');
       }
 
       setPkgStartDate(new Date().toISOString().split('T')[0]);
@@ -293,35 +319,36 @@ export default function ApproveClientModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-2xl bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl overflow-hidden my-8">
+      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between p-5 bg-[#181818] border-b border-[#262626]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 bg-[#181818] border-b border-[#262626]">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
+            <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
               <Shield className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold text-white tracking-wide">
                 Commercial Approval &amp; Rate Classification
               </h2>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-[11px] text-gray-400">
                 Assign contract terms, pricing tier, or subscription package for Solarithm Universe
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={submitting}
-            className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
           {errorMsg && (
             <div className="flex items-center space-x-2 p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-red-300 text-xs">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -423,17 +450,16 @@ export default function ApproveClientModal({
                 <label className="block text-xs font-semibold text-gray-300">
                   Select Pricing Tier <span className="text-[#D4AF37]">*</span>
                 </label>
-                <select
+                <SearchableSelect
                   value={selectedTier}
-                  onChange={(e) => setSelectedTier(e.target.value)}
-                  className="w-full bg-[#121212] border border-[#333333] text-white text-xs rounded-lg px-3 py-2.5 focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]/30 transition-colors font-semibold"
-                >
-                  {availableTiers.map((tier) => (
-                    <option key={tier} value={tier}>
-                      Category {tier} (Standard Slab Rules)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedTier}
+                  options={availableTiers.map((tier) => ({
+                    value: tier,
+                    label: `Category ${tier} (Standard Slab Rules)`
+                  }))}
+                  searchPlaceholder="Search pricing tier..."
+                  triggerClassName="!bg-[#121212] !border-[#333333] !text-white"
+                />
               </div>
             </div>
           )}
@@ -607,24 +633,23 @@ export default function ApproveClientModal({
                 <label className="block text-xs font-semibold text-gray-300">
                   Fallback Slab Tier (for out-of-scope or quota-exceeded projects)
                 </label>
-                <select
+                <SearchableSelect
                   value={fallbackTier}
-                  onChange={(e) => setFallbackTier(e.target.value)}
-                  className="w-full bg-[#121212] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 font-semibold focus:border-[#D4AF37]"
-                >
-                  {availableTiers.map((tier) => (
-                    <option key={tier} value={tier}>
-                      Fallback Tier {tier} (Applied when package exhausted)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setFallbackTier}
+                  options={availableTiers.map((tier) => ({
+                    value: tier,
+                    label: `Fallback Tier ${tier} (Applied when package exhausted)`
+                  }))}
+                  searchPlaceholder="Search fallback tier..."
+                  triggerClassName="!bg-[#121212] !border-[#333333] !text-white"
+                />
               </div>
             </div>
           )}
         </div>
 
         {/* Modal Actions */}
-        <div className="flex items-center justify-between p-4 bg-[#181818] border-t border-[#262626]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#181818] border-t border-[#262626]">
           <span className="text-[11px] text-gray-400">
             {commercialModel === 'PER_KW'
               ? `Approved under Tier ${selectedTier}`

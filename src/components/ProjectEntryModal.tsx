@@ -31,6 +31,12 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { SCOPE_OPTIONS } from '@/src/lib/invoicePdfEngine';
+import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
 
 export interface ProjectEntryModalProps {
   isOpen: boolean;
@@ -78,6 +84,36 @@ export default function ProjectEntryModal({
   // Submitting
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+
+  const { canonicalCategories, canonicalScopes } = useDynamicTaxonomy();
+
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, string>();
+    canonicalCategories.forEach((raw) => {
+      const key = normalizeCategoryKey(raw);
+      if (key && !map.has(key)) {
+        map.set(key, resolveCanonicalCategory(raw, canonicalCategories));
+      }
+    });
+    if (map.size === 0) return ['T1', 'T2', 'T3', 'T4'];
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories]);
+
+  const clientSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    return (clients || []).map((c) => ({
+      value: c.id || c.companyName || c.name,
+      label: c.companyName || c.name || 'Unnamed Client',
+      subLabel: c.city || undefined,
+      badge: c.pricingCategory || undefined
+    }));
+  }, [clients]);
+
+  const scopeSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    const merged = Array.from(new Set([...SCOPE_OPTIONS, ...(canonicalScopes || [])])).filter(Boolean);
+    return merged.map((sc) => ({ value: sc, label: sc }));
+  }, [canonicalScopes]);
 
   // Reset form when modal opens
   useEffect(() => {
@@ -210,36 +246,37 @@ export default function ProjectEntryModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
     >
-      <div className="relative w-full max-w-2xl bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl overflow-hidden my-6">
+      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden bg-[#141414] text-gray-100 rounded-2xl border border-[#D4AF37]/30 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between p-5 bg-[#181818] border-b border-[#262626]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 bg-[#181818] border-b border-[#262626]">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
+            <div className="p-2 rounded-xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/20">
               <FolderPlus className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold text-white tracking-wide">
                 Direct Project Entry
               </h2>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-[11px] text-gray-400">
                 Register a new solar deliverable with canonical designer assignment
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={submitting}
-            className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-[#262626] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit}>
-          <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto text-xs">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5 text-xs">
             {errorMsg && (
               <div className="flex items-center space-x-2 p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-red-300">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -284,18 +321,16 @@ export default function ProjectEntryModal({
                 <label className="block text-xs font-semibold text-gray-300">
                   Approved Client Directory
                 </label>
-                <select
+                <SearchableSelect
+                  options={clientSelectOptions}
                   value={selectedClientId}
-                  onChange={(e) => handleClientSelect(e.target.value)}
-                  className="w-full bg-[#1A1A1A] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 focus:border-[#D4AF37]"
-                >
-                  <option value="">Select Existing Client...</option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.companyName || c.name} {c.city ? `(${c.city})` : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={handleClientSelect}
+                  placeholder="Select Existing Client..."
+                  searchPlaceholder="Search approved clients..."
+                  allOptionLabel="Select Existing Client (Manual Entry)..."
+                  clearable
+                  triggerClassName="!bg-[#1A1A1A] !border-[#333333] !text-white"
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -368,32 +403,31 @@ export default function ProjectEntryModal({
                 <label className="block text-xs font-semibold text-gray-300">
                   Engineering Scope of Work <span className="text-[#D4AF37]">*</span>
                 </label>
-                <select
+                <SearchableSelect
+                  options={scopeSelectOptions}
                   value={scopeOfWork}
-                  onChange={(e) => setScopeOfWork(e.target.value)}
-                  className="w-full bg-[#1A1A1A] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 focus:border-[#D4AF37]"
-                >
-                  {SCOPE_OPTIONS.map((sc) => (
-                    <option key={sc} value={sc}>
-                      {sc}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setScopeOfWork}
+                  placeholder="Select engineering scope..."
+                  searchPlaceholder="Search scopes..."
+                  triggerClassName="!bg-[#1A1A1A] !border-[#333333] !text-white"
+                />
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-gray-300">
                   Sub-Service Classification
                 </label>
-                <select
+                <SearchableSelect
+                  options={[
+                    { value: 'Standard', label: 'Standard Execution' },
+                    { value: 'Complex', label: 'Complex Terrain / Industrial' },
+                    { value: 'Express', label: 'Express Turnaround (Urgent)' }
+                  ]}
                   value={subService}
-                  onChange={(e) => setSubService(e.target.value)}
-                  className="w-full bg-[#1A1A1A] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 focus:border-[#D4AF37]"
-                >
-                  <option value="Standard">Standard Execution</option>
-                  <option value="Complex">Complex Terrain / Industrial</option>
-                  <option value="Express">Express Turnaround (Urgent)</option>
-                </select>
+                  onChange={setSubService}
+                  searchPlaceholder="Filter sub-service..."
+                  triggerClassName="!bg-[#1A1A1A] !border-[#333333] !text-white"
+                />
               </div>
             </div>
 
@@ -430,38 +464,37 @@ export default function ProjectEntryModal({
                 <label className="block text-xs font-semibold text-gray-300">
                   Pricing Tier
                 </label>
-                <select
+                <SearchableSelect
+                  options={availableTiers.map((t) => ({ value: t, label: `Category ${t}` }))}
                   value={pricingCategory}
-                  onChange={(e) => setPricingCategory(e.target.value)}
-                  className="w-full bg-[#1A1A1A] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 font-semibold focus:border-[#D4AF37]"
-                >
-                  <option value="T1">Category T1</option>
-                  <option value="T2">Category T2</option>
-                  <option value="T3">Category T3</option>
-                  <option value="T4">Category T4</option>
-                </select>
+                  onChange={setPricingCategory}
+                  searchPlaceholder="Search pricing tier..."
+                  triggerClassName="!bg-[#1A1A1A] !border-[#333333] !text-white"
+                />
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-gray-300">
                   Initial Status
                 </label>
-                <select
+                <SearchableSelect
+                  options={[
+                    { value: 'in_progress', label: 'In Progress' },
+                    { value: 'not_started', label: 'Not Started' },
+                    { value: 'in_verification', label: 'In Verification' },
+                    { value: 'completed', label: 'Completed' }
+                  ]}
                   value={status}
-                  onChange={(e) => setStatus(e.target.value)}
-                  className="w-full bg-[#1A1A1A] border border-[#333333] text-white text-xs rounded-lg px-3 py-2 font-semibold focus:border-[#D4AF37]"
-                >
-                  <option value="in_progress">In Progress</option>
-                  <option value="not_started">Not Started</option>
-                  <option value="in_verification">In Verification</option>
-                  <option value="completed">Completed</option>
-                </select>
+                  onChange={setStatus}
+                  searchPlaceholder="Filter status..."
+                  triggerClassName="!bg-[#1A1A1A] !border-[#333333] !text-white"
+                />
               </div>
             </div>
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-between p-4 bg-[#181818] border-t border-[#262626]">
+          <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#181818] border-t border-[#262626]">
             <span className="text-[11px] text-gray-500">
               Assigned: {selectedDesignerProfile?.name || assignedDesignerEmail || 'None'}
             </span>

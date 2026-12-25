@@ -33,30 +33,28 @@ export const BrandingIcon: React.FC<BrandingIconProps> = ({
       <defs>
         {/* Front Face Radiant Orange-Amber Gradient */}
         <linearGradient id="suBoltFront" x1="25%" y1="10%" x2="75%" y2="90%">
-          <stop offset="0%" stopColor="#FFA439" />
-          <stop offset="30%" stopColor="#FF850A" />
-          <stop offset="70%" stopColor="#FF6A00" />
+          <stop offset="0%" stopColor="#FFB800" />
+          <stop offset="45%" stopColor="#FF7A00" />
           <stop offset="100%" stopColor="#E64A00" />
         </linearGradient>
 
-        {/* 3D Extrusion Side Wall Gradient (Deep Dimension) */}
+        {/* 3D Extrusion Side Wall Gradient */}
         <linearGradient id="suBoltExtrusion" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#E65A00" />
-          <stop offset="40%" stopColor="#D95D00" />
-          <stop offset="80%" stopColor="#B24100" />
-          <stop offset="100%" stopColor="#7E2400" />
+          <stop offset="0%" stopColor="#FF7A00" />
+          <stop offset="50%" stopColor="#E64A00" />
+          <stop offset="100%" stopColor="#B24100" />
         </linearGradient>
 
         {/* 3D Horizontal Step Shelf Gradient */}
         <linearGradient id="suBoltShelf" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#FF9326" />
-          <stop offset="100%" stopColor="#E65A00" />
+          <stop offset="0%" stopColor="#FFB800" />
+          <stop offset="100%" stopColor="#FF7A00" />
         </linearGradient>
 
-        {/* 3D Underside Crease Shadow */}
+        {/* 3D Underside Crease */}
         <linearGradient id="suBoltUnderside" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#8C2B00" />
-          <stop offset="100%" stopColor="#5E1700" />
+          <stop offset="0%" stopColor="#C24100" />
+          <stop offset="100%" stopColor="#9A3412" />
         </linearGradient>
 
         {/* Specular Edge Highlight Gradient */}
@@ -68,8 +66,8 @@ export const BrandingIcon: React.FC<BrandingIconProps> = ({
 
         {/* Radial Ambient Energy Glow */}
         <radialGradient id="suAmbientGlow" cx="48%" cy="50%" r="48%">
-          <stop offset="0%" stopColor="#FF7A00" stopOpacity="0.35" />
-          <stop offset="55%" stopColor="#FF7A00" stopOpacity="0.12" />
+          <stop offset="0%" stopColor="#FFB800" stopOpacity="0.4" />
+          <stop offset="55%" stopColor="#FF7A00" stopOpacity="0.16" />
           <stop offset="100%" stopColor="#FF7A00" stopOpacity="0" />
         </radialGradient>
 
@@ -82,14 +80,14 @@ export const BrandingIcon: React.FC<BrandingIconProps> = ({
       {/* 1. Ambient Warm Glow Behind Bolt */}
       <circle cx="50" cy="50" r="42" fill="url(#suAmbientGlow)" />
 
-      {/* 2. Soft Projected Contact Shadow */}
+      {/* 2. Soft Projected Warm Orange Shadow */}
       <ellipse
         cx="40"
         cy="92"
         rx="15"
         ry="4.5"
-        fill="#7A2200"
-        opacity="0.45"
+        fill="#FF7A00"
+        opacity="0.25"
         filter="url(#suContactBlur)"
       />
 
@@ -179,15 +177,14 @@ export const BrandingIcon: React.FC<BrandingIconProps> = ({
   return (
     <div
       className={`relative inline-flex items-center justify-center shrink-0 rounded-xl overflow-hidden p-1.5 transition-all duration-200 
-      bg-gradient-to-b from-white to-gray-50 dark:from-[#22252A] dark:to-[#17191D] 
-      border border-orange-500/25 dark:border-orange-500/30 
-      shadow-[0_2px_10px_rgba(255,122,0,0.18)] dark:shadow-[0_2px_14px_rgba(255,122,0,0.22)]
-      hover:border-orange-500/40 hover:shadow-[0_4px_16px_rgba(255,122,0,0.32)]
+      bg-white border border-orange-500/30 
+      shadow-[0_2px_12px_rgba(255,122,0,0.22)] 
+      hover:border-orange-500/50 hover:shadow-[0_4px_18px_rgba(255,122,0,0.35)]
       ${className} ${containerClassName}`}
       aria-label={ariaLabel}
     >
-      {/* Subtle interior rim glow */}
-      <div className="absolute inset-0 bg-gradient-to-tr from-orange-500/10 via-transparent to-amber-400/10 pointer-events-none rounded-xl" />
+      {/* Subtle warm orange interior rim glow */}
+      <div className="absolute inset-0 bg-gradient-to-tr from-orange-500/10 via-transparent to-amber-400/15 pointer-events-none rounded-xl" />
       {iconSvg}
     </div>
   );

@@ -30,6 +30,7 @@ import {
   ChevronLeft,
   ChevronRight
 } from 'lucide-react';
+import SearchableSelect from './SearchableSelect';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -344,22 +345,17 @@ export default function BillingModule({
       if (sp) addName(sp);
     });
 
-    // 3. Ensure executive owners are included as valid sales reps
-    const defaultOwners = ['Jay Shah', 'Deep Davara', 'Solarithm Owner'];
-    defaultOwners.forEach((ownerName) => {
-      if (!namesList.some((n) => areIndianNamesMatching(n, ownerName))) {
-        namesList.push(ownerName);
-      }
-    });
-
-    // 4. Scan active users for sales dept, role, or executive owners
+    // 3. Scan active users for sales dept, role, or executive owners/partners
     activeUsers.forEach((u) => {
+      const status = String(u.status || '').toLowerCase().trim();
+      if (status === 'inactive' || u.active === false) return;
       const dept = String(u.department || u.dept || '').toLowerCase();
-      const role = String(u.role || '').toLowerCase();
-      const isOwner = role === 'owner' || String(u.designation || '').toLowerCase().includes('owner');
-      const isSales = dept.includes('sales') || role.includes('sales') || isOwner;
+      const role = String(u.role || u.assignedRole || '').toLowerCase();
+      const desig = String(u.designation || '').toLowerCase();
+      const isOwner = role === 'owner' || desig.includes('owner') || desig.includes('co-founder') || desig.includes('partner');
+      const isSales = dept.includes('sales') || dept.includes('business') || role.includes('sales') || desig.includes('sales') || isOwner;
       if (isSales) {
-        const uCandidate = u.name || u.displayName || u.fullName || u.email;
+        const uCandidate = u.name || u.displayName || u.employeeName || u.fullName || u.email;
         if (uCandidate) addName(uCandidate);
       }
     });
@@ -414,22 +410,21 @@ export default function BillingModule({
           ) {
             matchSales = true;
           } else {
-            // Check raw sales email against all associated emails for this sales rep
+            // Check raw sales email dynamically against all associated emails for this sales rep
             const rawSp = getInvoiceRawSalesPerson(inv).toLowerCase().trim();
             const repEmails = new Set<string>();
-            if (salesPersonFilter.includes('Jay Shah')) {
-              repEmails.add('connect@solarithmdesign.com');
-              repEmails.add('jayshah.03@solarithmdesign.com');
-              repEmails.add('jayjalpa2002@gmail.com');
-            } else if (salesPersonFilter.includes('Deep Davara')) {
-              repEmails.add('deepdavara.23@solarithmdesign.com');
-            } else if (salesPersonFilter.includes('Solarithm Owner') || salesPersonFilter.includes('Owner')) {
-              repEmails.add('owner@solarithmdesign.com');
-            }
             activeUsers.forEach((u) => {
-              const uName = formatTwoPartName(u.name || u.displayName || u.fullName);
+              const uName = formatTwoPartName(u.name || u.displayName || u.employeeName || u.fullName);
               if (uName.toLowerCase() === salesPersonFilter.toLowerCase() || areIndianNamesMatching(uName, salesPersonFilter)) {
-                [u.email, u.workEmail, u.personalEmail, u.personalEmailAddress, u.authEmail].filter(Boolean).forEach((e) => {
+                [
+                  u.email,
+                  u.officialWorkEmail,
+                  u.workEmail,
+                  u.officialEmail,
+                  u.personalEmail,
+                  u.personalEmailAddress,
+                  u.authEmail
+                ].filter(Boolean).forEach((e) => {
                   repEmails.add(String(e).toLowerCase().trim());
                 });
               }
@@ -558,13 +553,11 @@ export default function BillingModule({
 // Helper to detect if project has an explicit unbilled upgrade in the target billing month
 function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
   if (!project || !Array.isArray(project.upgradeHistory) || !month) return false;
-  const isGovindji = String(project.projectName || '').toLowerCase().includes('govindji');
   return project.upgradeHistory.some((u: any) => {
     if (!u || !u.upgradeDate) return false;
     const upgradeMonth = String(u.upgradeDate).slice(0, 7);
     if (upgradeMonth !== month) return false;
     if (u.invoicedInPeriod) return false;
-    if (isGovindji) return true;
     // Check if real scope change occurred
     const prev = String(u.previousScope || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const cur = String(u.newScope || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1199,7 +1192,6 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
     }[] = [];
 
     let totalAdvanceCredit = 0;
-    let skippedAlreadyBilledCount = 0;
     let processedQuotaProjectsCount = 0;
 
     if (matchingProjects.length > 0) {
@@ -1309,7 +1301,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
           });
 
           if (matchingInvoices.length > 0) {
-            let priorCollectedAmount = 0;
+            let priorPaidCollected = 0;
+            let priorPendingCollected = 0;
+            let priorPendingBilledAmount = 0;
             const priorInvNumbers: string[] = [];
             let hasPaidInvoice = false;
             let hasPendingInvoice = false;
@@ -1336,40 +1330,22 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                 const collected = projectRowCharge > 0
                   ? projectRowCharge
                   : (Number(pInv.totals?.payable) || Number(pInv.amountReceived) || 0);
-                priorCollectedAmount += collected;
-              } else if (st === 'PARTIALLY_PAID') {
+                priorPaidCollected += collected;
+              } else if (st === 'PARTIALLY_PAID' || st === 'PENDING') {
                 hasPendingInvoice = true;
+                priorPendingBilledAmount += projectRowCharge;
                 const invoiceReceived = Number(pInv.amountReceived) || 0;
                 if (invoiceReceived > 0) {
                   const invoiceTotal = Number(pInv.totals?.payable) || Number(pInv.totals?.subtotal) || projectRowCharge || 1;
                   const rowShare = (pInv.rows || []).length <= 1
                     ? invoiceReceived
                     : Math.min(projectRowCharge, Math.round(invoiceReceived * (projectRowCharge / invoiceTotal)));
-                  priorCollectedAmount += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
+                  priorPendingCollected += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
                 }
                 detectedPendingNotices.push({
                   projectId: p.id,
                   projectName: projName,
-                  invNo: pInv.invNo || 'Partially Paid',
-                  oldAmount: projectRowCharge,
-                  newAmount: evaluatedFullCost,
-                  deltaAmount: Math.max(0, evaluatedFullCost - projectRowCharge),
-                  invoiceId: pInv.id
-                });
-              } else if (st === 'PENDING') {
-                hasPendingInvoice = true;
-                const invoiceReceived = Number(pInv.amountReceived) || 0;
-                if (invoiceReceived > 0) {
-                  const invoiceTotal = Number(pInv.totals?.payable) || Number(pInv.totals?.subtotal) || projectRowCharge || 1;
-                  const rowShare = (pInv.rows || []).length <= 1
-                    ? invoiceReceived
-                    : Math.min(projectRowCharge, Math.round(invoiceReceived * (projectRowCharge / invoiceTotal)));
-                  priorCollectedAmount += Math.min(rowShare > 0 ? rowShare : invoiceReceived, projectRowCharge > 0 ? projectRowCharge : invoiceReceived);
-                }
-                detectedPendingNotices.push({
-                  projectId: p.id,
-                  projectName: projName,
-                  invNo: pInv.invNo || 'Pending',
+                  invNo: pInv.invNo || (st === 'PARTIALLY_PAID' ? 'Partially Paid' : 'Pending'),
                   oldAmount: projectRowCharge,
                   newAmount: evaluatedFullCost,
                   deltaAmount: Math.max(0, evaluatedFullCost - projectRowCharge),
@@ -1378,12 +1354,30 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               }
             });
 
+            const invListStr = Array.from(new Set(priorInvNumbers)).join(', ') || 'Prior';
+
+            // Branch on pendingResolutionMode ('delta' vs 'full') when prior PENDING/PARTIALLY_PAID invoice exists
+            if (hasPendingInvoice && pendingResolutionMode === 'delta') {
+              if (priorPaidCollected > 0) {
+                totalAdvanceCredit += priorPaidCollected;
+              }
+              const deltaCharge = Math.max(0, evaluatedFullCost - priorPendingBilledAmount);
+              const desc = `${projName} (Incremental Scope Upgrade Delta over Pending Inv #${invListStr}: ₹${priorPendingBilledAmount.toLocaleString('en-IN')})`;
+              return {
+                id: uid('row'),
+                desc,
+                scope,
+                kw,
+                charge: deltaCharge,
+                projectId: p.id
+              };
+            }
+
+            const priorCollectedAmount = priorPaidCollected + priorPendingCollected;
             if (priorCollectedAmount > 0) {
               totalAdvanceCredit += priorCollectedAmount;
             }
 
-            // Line item charge MUST ALWAYS be evaluatedFullCost (never 0)
-            const invListStr = Array.from(new Set(priorInvNumbers)).join(', ') || 'Prior';
             let desc = projName;
             if (priorCollectedAmount > 0) {
               desc = `${projName} (Prior Inv #${invListStr} Paid ₹${priorCollectedAmount.toLocaleString('en-IN')})`;
@@ -1437,12 +1431,7 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
 
       setIsDirty(true);
 
-      if (mappedRows.length === 0 && skippedAlreadyBilledCount > 0) {
-        showToast(
-          `All ${skippedAlreadyBilledCount} project(s) for ${targetMonth} are already billed.`,
-          'info'
-        );
-      } else if (totalAdvanceCredit > 0) {
+      if (totalAdvanceCredit > 0) {
         showToast(
           `Auto-mapped ${mappedRows.length} project(s) with ₹${totalAdvanceCredit.toLocaleString('en-IN')} Prior Payment Credit applied ✓`,
           'success'
@@ -1893,16 +1882,19 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                           </td>
                           <td className="py-3.5 px-4 text-center">
                             <div className="relative inline-block">
-                              <select
+                              <SearchableSelect
+                                compact
+                                className="w-36"
                                 value={canonicalInvoiceStatus(inv.status)}
-                                onChange={(e) => handleStatusChange(inv, e.target.value)}
-                                className="text-xs font-semibold px-2.5 py-1 rounded-lg border bg-gray-50 dark:bg-[#1A1A1A] border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none focus:border-[#D4AF37]"
-                              >
-                                <option value="PENDING" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PENDING</option>
-                                <option value="PARTIALLY_PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PARTIALLY PAID</option>
-                                <option value="PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PAID</option>
-                                <option value="CANCELLED" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">CANCELLED</option>
-                              </select>
+                                onChange={(val) => handleStatusChange(inv, val)}
+                                options={[
+                                  { value: 'PENDING', label: 'PENDING' },
+                                  { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
+                                  { value: 'PAID', label: 'PAID' },
+                                  { value: 'CANCELLED', label: 'CANCELLED' }
+                                ]}
+                                searchPlaceholder="Status..."
+                              />
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-right space-x-2">
@@ -1967,9 +1959,19 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </button>
               <button
                 onClick={async () => {
-                  const saved = saveCurrentDraft(currentInvoice);
-                  await syncInvoiceProjectsToFirestore(saved, saved.status, externalProjects);
-                  showToast(`Draft ${currentInvoice.invNo} saved ✓`, 'success');
+                  try {
+                    const prevInvNo = currentInvoice.invNo;
+                    const saved = await saveCurrentDraft(currentInvoice);
+                    await syncInvoiceProjectsToFirestore(saved, saved.status, externalProjects);
+                    if (prevInvNo && saved.invNo !== prevInvNo) {
+                      showToast(`Draft saved as ${saved.invNo} ✓ (updated from ${prevInvNo} to avoid duplicate)`, 'success');
+                    } else {
+                      showToast(`Draft ${saved.invNo} saved ✓`, 'success');
+                    }
+                  } catch (err: any) {
+                    console.error('Error saving draft:', err);
+                    showToast(err?.message || 'Failed to save draft to Firestore. Please try again.', 'error');
+                  }
                 }}
                 className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-gray-100 dark:bg-[#2A2A2A] text-[#D4AF37] border border-gray-300 dark:border-[#D4AF37]/50"
               >
@@ -2019,19 +2021,20 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
               </div>
               <div>
                 <label className="block text-gray-600 dark:text-gray-400 font-semibold mb-1">Payment Status</label>
-                <select
+                <SearchableSelect
                   value={canonicalInvoiceStatus(currentInvoice.status)}
-                  onChange={(e) => {
-                    setCurrentInvoice({ ...currentInvoice, status: canonicalInvoiceStatus(e.target.value) });
+                  onChange={(val) => {
+                    setCurrentInvoice({ ...currentInvoice, status: canonicalInvoiceStatus(val) });
                     setIsDirty(true);
                   }}
-                  className="w-full bg-gray-50 dark:bg-[#181818] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:border-[#D4AF37]"
-                >
-                  <option value="PENDING" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PENDING</option>
-                  <option value="PARTIALLY_PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PARTIALLY PAID</option>
-                  <option value="PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PAID</option>
-                  <option value="CANCELLED" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">CANCELLED</option>
-                </select>
+                  options={[
+                    { value: 'PENDING', label: 'PENDING' },
+                    { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
+                    { value: 'PAID', label: 'PAID' },
+                    { value: 'CANCELLED', label: 'CANCELLED' }
+                  ]}
+                  searchPlaceholder="Payment status..."
+                />
               </div>
             </div>
           </div>
@@ -2132,22 +2135,21 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                     <label className="block text-gray-700 dark:text-gray-300 text-xs font-semibold mb-1.5">
                       Select Saved Client with Projects in {formatMonthDisplay(billingMonth)} *
                     </label>
-                    <select
+                    <SearchableSelect
                       value={currentInvoice.clientId || ''}
-                      onChange={(e) => handleSelectClient(e.target.value)}
-                      className="w-full bg-gray-50 dark:bg-[#181818] border border-gray-300 dark:border-[#333333] text-xs font-medium text-gray-900 dark:text-white rounded-lg px-3 py-2.5 focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] cursor-pointer"
-                    >
-                      <option value="" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                        {filteredClientsForMonth.length > 0
+                      onChange={handleSelectClient}
+                      allOptionLabel={
+                        filteredClientsForMonth.length > 0
                           ? `— Select Saved Client (${filteredClientsForMonth.length} Available) —`
-                          : `No clients with projects in ${formatMonthDisplay(billingMonth)}`}
-                      </option>
-                      {filteredClientsForMonth.map((c) => (
-                        <option key={c.id} value={c.id} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                          {c.name} ({c.projectCountInMonth} {c.projectCountInMonth === 1 ? 'Project' : 'Projects'})
-                        </option>
-                      ))}
-                    </select>
+                          : `No clients with projects in ${formatMonthDisplay(billingMonth)}`
+                      }
+                      options={filteredClientsForMonth.map((c) => ({
+                        value: c.id,
+                        label: `${c.name} (${c.projectCountInMonth} ${c.projectCountInMonth === 1 ? 'Project' : 'Projects'})`
+                      }))}
+                      searchPlaceholder="Search saved client..."
+                      clearable
+                    />
                   </div>
 
                   {filteredClientsForMonth.length === 0 && (
@@ -2379,7 +2381,9 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                               />
                             </td>
                             <td className="py-2 px-2">
-                              <select
+                              <SearchableSelect
+                                compact
+                                className="min-w-[170px]"
                                 value={
                                   (() => {
                                     const currentKey = normalizeScopeKey(row.scope || '');
@@ -2387,15 +2391,13 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                                     return matched || row.scope || '';
                                   })()
                                 }
-                                onChange={(e) => handleUpdateLineItem(row.id, 'scope', e.target.value)}
-                                className="w-full bg-gray-50 dark:bg-[#181818] border border-gray-300 dark:border-[#333333] rounded px-2 py-1 text-gray-900 dark:text-white"
-                              >
-                                {getRowScopeOptions(row.scope).map((sc) => (
-                                  <option key={sc} value={sc} className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">
-                                    {sc}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(val) => handleUpdateLineItem(row.id, 'scope', val)}
+                                options={getRowScopeOptions(row.scope).map((sc) => ({
+                                  value: sc,
+                                  label: sc
+                                }))}
+                                searchPlaceholder="Search scope..."
+                              />
                             </td>
                             <td className="py-2 px-2 text-right">
                               <input
@@ -2653,18 +2655,17 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                   <label className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap">
                     Sales Person:
                   </label>
-                  <select
+                  <SearchableSelect
+                    compact
+                    className="w-48"
                     value={salesPersonFilter}
-                    onChange={(e) => setSalesPersonFilter(e.target.value)}
-                    className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2.5 py-1 text-xs text-gray-900 dark:text-white font-medium focus:outline-none focus:border-[#D4AF37] cursor-pointer"
-                  >
-                    <option value="all">All Sales Reps ({uniqueSalesPersons.length})</option>
-                    {uniqueSalesPersons.map((sp) => (
-                      <option key={sp} value={sp}>
-                        {sp}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSalesPersonFilter}
+                    options={[
+                      { value: 'all', label: `All Sales Reps (${uniqueSalesPersons.length})` },
+                      ...uniqueSalesPersons.map((sp) => ({ value: sp, label: sp }))
+                    ]}
+                    searchPlaceholder="Filter sales rep..."
+                  />
                 </div>
               </div>
             </div>
@@ -2751,16 +2752,21 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
                             {fmtINR(inv.totals?.payable ?? 0)}
                           </td>
                           <td className="py-3 px-4 text-center">
-                            <select
-                              value={canonical}
-                              onChange={(e) => handleStatusChange(inv, e.target.value)}
-                              className="text-xs font-semibold px-2.5 py-1 rounded-lg border bg-gray-50 dark:bg-[#1A1A1A] border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200 cursor-pointer focus:outline-none focus:border-[#D4AF37]"
-                            >
-                              <option value="PENDING" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PENDING</option>
-                              <option value="PARTIALLY_PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PARTIALLY PAID</option>
-                              <option value="PAID" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">PAID</option>
-                              <option value="CANCELLED" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">CANCELLED</option>
-                            </select>
+                            <div className="inline-block">
+                              <SearchableSelect
+                                compact
+                                className="w-36"
+                                value={canonical}
+                                onChange={(val) => handleStatusChange(inv, val)}
+                                options={[
+                                  { value: 'PENDING', label: 'PENDING' },
+                                  { value: 'PARTIALLY_PAID', label: 'PARTIALLY PAID' },
+                                  { value: 'PAID', label: 'PAID' },
+                                  { value: 'CANCELLED', label: 'CANCELLED' }
+                                ]}
+                                searchPlaceholder="Status..."
+                              />
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-right space-x-2">
                             <button
@@ -2902,15 +2908,20 @@ function hasExplicitUpgradeInMonth(project: any, month: string): boolean {
             </div>
             <div className="mt-6 flex justify-end">
               <button
-                onClick={() => {
+                onClick={async () => {
                   const toSave: InvoiceSettings = {
                     ...settingsForm,
                     nextInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
                     nextGstInvNo: settingsForm.nextGstInvNo || settingsForm.nextInvNo,
                     nextNonGstInvNo: settingsForm.nextNonGstInvNo
                   };
-                  saveSettings(toSave);
-                  showToast('Dual numbering sequences saved ✓', 'success');
+                  try {
+                    await saveSettings(toSave);
+                    showToast('Dual numbering sequences saved ✓', 'success');
+                  } catch (err: any) {
+                    console.error('Error saving billing settings:', err);
+                    showToast(err?.message || 'Failed to save billing settings to Firestore. Please try again.', 'error');
+                  }
                 }}
                 className="px-5 py-2.5 bg-[#D4AF37] hover:bg-[#f2c94c] text-black font-bold text-xs rounded-lg transition-colors shadow-sm"
               >

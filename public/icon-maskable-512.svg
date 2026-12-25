@@ -1,82 +1,68 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Full-bleed background for maskable circle/squircle cutting -->
-    <linearGradient id="maskBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stopColor="#1E232A" />
-      <stop offset="50%" stopColor="#15181C" />
-      <stop offset="100%" stopColor="#0D0E11" />
-    </linearGradient>
-
-    <linearGradient id="mBoltFront" x1="25%" y1="10%" x2="75%" y2="90%">
-      <stop offset="0%" stopColor="#FFA439" />
-      <stop offset="30%" stopColor="#FF850A" />
-      <stop offset="70%" stopColor="#FF6A00" />
-      <stop offset="100%" stopColor="#E64A00" />
+    <linearGradient id="mBoltFront" x1="20%" y1="5%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#FFD24C" />
+      <stop offset="35%" stop-color="#FF9E2C" />
+      <stop offset="75%" stop-color="#FF7A00" />
+      <stop offset="100%" stop-color="#E64A00" />
     </linearGradient>
 
     <linearGradient id="mBoltExtrusion" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stopColor="#E65A00" />
-      <stop offset="40%" stopColor="#D95D00" />
-      <stop offset="80%" stopColor="#B24100" />
-      <stop offset="100%" stopColor="#7E2400" />
+      <stop offset="0%" stop-color="#FF7A00" />
+      <stop offset="45%" stop-color="#E65A00" />
+      <stop offset="100%" stop-color="#B24100" />
     </linearGradient>
 
     <linearGradient id="mBoltShelf" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stopColor="#FF9326" />
-      <stop offset="100%" stopColor="#E65A00" />
+      <stop offset="0%" stop-color="#FFB84D" />
+      <stop offset="100%" stop-color="#FF7A00" />
     </linearGradient>
 
     <linearGradient id="mBoltUnderside" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stopColor="#8C2B00" />
-      <stop offset="100%" stopColor="#5E1700" />
+      <stop offset="0%" stop-color="#C24100" />
+      <stop offset="100%" stop-color="#9A3412" />
     </linearGradient>
 
     <linearGradient id="mBoltHighlight" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stopColor="#FFF4D9" stopOpacity="0.95" />
-      <stop offset="50%" stopColor="#FFD285" stopOpacity="0.6" />
-      <stop offset="100%" stopColor="#FFA02C" stopOpacity="0.1" />
+      <stop offset="0%" stop-color="#FFF9E6" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#FFD24C" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#FF9E2C" stop-opacity="0.15" />
     </linearGradient>
 
     <radialGradient id="mAmbientGlow" cx="50%" cy="50%" r="45%">
-      <stop offset="0%" stopColor="#FF7A00" stopOpacity="0.38" />
-      <stop offset="60%" stopColor="#FF7A00" stopOpacity="0.1" />
-      <stop offset="100%" stopColor="#FF7A00" stopOpacity="0" />
+      <stop offset="0%" stop-color="#FFD24C" stop-opacity="0.40" />
+      <stop offset="48%" stop-color="#FF9E2C" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
     </radialGradient>
 
-    <filter id="mContactBlur" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="14" />
+    <filter id="mContactBlur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" />
     </filter>
   </defs>
 
-  <!-- Full-Bleed Solid Dark Charcoal Base (Android Safe Area 80% circle) -->
-  <rect x="0" y="0" width="512" height="512" fill="url(#maskBg)" />
+  <!-- Full-Bleed Solid Opaque Pure White Base -->
+  <rect x="0" y="0" width="512" height="512" fill="#FFFFFF" />
 
   <!-- Ambient Glow -->
-  <circle cx="256" cy="256" r="190" fill="url(#mAmbientGlow)" />
+  <circle cx="256" cy="256" r="184" fill="url(#mAmbientGlow)" />
 
-  <!-- Soft Shadow -->
-  <ellipse cx="230" cy="405" rx="60" ry="18" fill="#7A2200" opacity="0.4" filter="url(#mContactBlur)" />
+  <!-- Soft Warm Amber Shadow -->
+  <ellipse cx="224" cy="408" rx="60" ry="14" fill="#FF7A00" opacity="0.20" filter="url(#mContactBlur)" />
 
-  <!-- 3D Lightning Bolt scaled inside safe zone (padding 18% all sides) -->
-  <g transform="translate(106, 95) scale(3.0)">
-    <!-- 3D Extrusion Side Walls -->
+  <!-- 3D Lightning Bolt scaled inside maskable safe zone (~21% padding all sides) -->
+  <g transform="translate(77.5, 72.25) scale(3.5)">
     <polygon points="56,12 62,17 56,47 50,42" fill="url(#mBoltExtrusion)" />
     <polygon points="50,42 56,47 74,47 68,42" fill="url(#mBoltShelf)" />
     <polygon points="68,42 74,47 40,93 34,88" fill="url(#mBoltExtrusion)" />
     <polygon points="28,48 46,48 52,53 34,53" fill="url(#mBoltUnderside)" />
 
-    <!-- Front Face -->
     <polygon points="56,12 28,48 46,48 34,88 68,42 50,42" fill="url(#mBoltFront)" />
+    <polygon points="56,12 28,48 46,48 48,46 53,28" fill="#FFFFFF" opacity="0.22" />
 
-    <!-- Chiseled Bevel -->
-    <polygon points="56,12 28,48 46,48 48,46 53,28" fill="#FFFFFF" opacity="0.14" />
-
-    <!-- Specular Edge Highlights -->
     <polyline points="55,13 29,48" stroke="url(#mBoltHighlight)" stroke-width="2.5" stroke-linecap="round" />
-    <line x1="29" y1="48" x2="45" y2="48" stroke="#FFF0D0" stroke-width="2" stroke-linecap="round" opacity="0.9" />
+    <line x1="29" y1="48" x2="45" y2="48" stroke="#FFF8E1" stroke-width="2" stroke-linecap="round" opacity="0.92" />
     <line x1="46" y1="49" x2="35" y2="87" stroke="url(#mBoltHighlight)" stroke-width="1.8" stroke-linecap="round" />
 
-    <!-- Apex Glint -->
-    <circle cx="56" cy="13" r="1.5" fill="#FFFFFF" opacity="0.9" />
+    <circle cx="56" cy="13" r="1.6" fill="#FFFFFF" opacity="0.95" />
   </g>
 </svg>

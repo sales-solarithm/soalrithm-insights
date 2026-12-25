@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { 
   FolderKanban, 
   Search, 
@@ -36,6 +36,7 @@ import {
 } from '@/src/lib/projectUtils';
 import EditProjectModal from './EditProjectModal';
 import AddProjectModal from './AddProjectModal';
+import SearchableSelect from './SearchableSelect';
 
 export interface ProjectsDirectoryProps {
   projects: any[];
@@ -49,6 +50,8 @@ export interface ProjectsDirectoryProps {
   onUpdateProject?: (updatedProject: any) => Promise<void> | void;
   onDeleteProject?: (projectId: string, projectName: string) => Promise<void> | void;
   renderTimeFilterControls?: (prefix: string) => React.ReactNode;
+  quickJumpSearch?: { query: string; nonce: number } | null;
+  currentUser?: any;
 }
 
 /**
@@ -143,11 +146,13 @@ export default function ProjectsDirectory({
   invoices = [],
   pricingRules = [],
   commissionRules = [],
-  onOpenAddProject,
+  onOpenAddProject: _onOpenAddProject,
   onProjectCreated,
   onUpdateProject,
   onDeleteProject,
-  renderTimeFilterControls
+  renderTimeFilterControls,
+  quickJumpSearch,
+  currentUser
 }: ProjectsDirectoryProps) {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -158,6 +163,19 @@ export default function ProjectsDirectory({
   const [selectedYear, setSelectedYear] = useState('all');
   const [selectedMonth, setSelectedMonth] = useState('all');
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    if (quickJumpSearch?.nonce) {
+      setSearchQuery(quickJumpSearch.query);
+      setClientFilter('all');
+      setScopeFilter('all');
+      setStatusFilter('all');
+      setDesignerFilter('all');
+      setSelectedYear('all');
+      setSelectedMonth('all');
+      setCurrentPage(1);
+    }
+  }, [quickJumpSearch?.nonce, quickJumpSearch?.query]);
   
   // 20-Row Pagination
   const PAGE_SIZE = 20;
@@ -322,22 +340,17 @@ export default function ProjectsDirectory({
       });
     });
 
-    // 2. Ensure executive owners are recognized and eligible as designers
-    const defaultOwners = ['Jay Shah', 'Deep Davara', 'Solarithm Owner'];
-    defaultOwners.forEach(ownerName => {
-      const alreadyExists = uniqueNames.some(name => areIndianNamesMatching(name, ownerName));
-      if (!alreadyExists) {
-        uniqueNames.push(ownerName);
-      }
-    });
-
-    // 3. Include registered users with role 'designer' or 'owner' or design departments
+    // 2. Include active registered users/employees with role 'designer', 'owner', or design/engineering departments
     (users || []).forEach(u => {
       if (!u) return;
-      const role = String(u.role || '').toLowerCase();
+      const status = String(u.status || '').toLowerCase().trim();
+      if (status === 'inactive' || u.active === false) return;
+      const role = String(u.role || u.assignedRole || '').toLowerCase();
+      const desig = String(u.designation || '').toLowerCase();
       const dept = String(u.department || u.dept || '').toLowerCase();
-      if (role === 'designer' || role === 'owner' || dept.includes('design') || dept.includes('engineering')) {
-        const raw = u.email || u.name || u.displayName || u.fullName;
+      const isPartner = role === 'owner' || desig.includes('owner') || desig.includes('co-founder') || desig.includes('partner');
+      if (isPartner || role.includes('designer') || desig.includes('designer') || dept.includes('design') || dept.includes('engineering')) {
+        const raw = u.email || u.officialWorkEmail || u.workEmail || u.name || u.displayName || u.employeeName || u.fullName;
         if (raw) {
           const resolved = getEmployeeNameEnhanced(raw, users);
           const twoPart = formatTwoPartName(resolved);
@@ -510,7 +523,11 @@ export default function ProjectsDirectory({
       if (!dA && !dB) return 0;
       if (!dA) return 1;
       if (!dB) return -1;
-      return dB.getTime() - dA.getTime();
+      const dateDiff = dB.getTime() - dA.getTime();
+      if (dateDiff !== 0) return dateDiff;
+      const cA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const cB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return (Number.isFinite(cB) ? cB : 0) - (Number.isFinite(cA) ? cA : 0);
     });
   }, [
     projects,
@@ -584,13 +601,7 @@ export default function ProjectsDirectory({
             {renderTimeFilterControls && renderTimeFilterControls('projects-dir')}
             <button
               type="button"
-              onClick={() => {
-                if (onOpenAddProject) {
-                  onOpenAddProject();
-                } else {
-                  setIsAddModalOpen(true);
-                }
-              }}
+              onClick={() => setIsAddModalOpen(true)}
               className="bg-[#D4AF37] hover:bg-[#c49f2c] text-black font-bold text-xs px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4 text-black" />
@@ -611,24 +622,19 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               id="projects-client-filter-dropdown"
               value={clientFilter}
-              onChange={(e) => {
-                setClientFilter(e.target.value);
+              onChange={(val) => {
+                setClientFilter(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                All Clients ({clientOptions.length})
-              </option>
-              {clientOptions.map((c) => (
-                <option key={c} value={c} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {c}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: `All Clients (${clientOptions.length})` },
+                ...clientOptions.map((c) => ({ value: c, label: c }))
+              ]}
+              searchPlaceholder="Filter client..."
+            />
           </div>
 
           {/* 2. Scope Filter Dropdown */}
@@ -641,21 +647,18 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               value={scopeFilter}
-              onChange={(e) => {
-                setScopeFilter(e.target.value);
+              onChange={(val) => {
+                setScopeFilter(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">All Scopes</option>
-              {scopeOptions.map((s) => (
-                <option key={s} value={s} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {toTitleCase(s)}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Scopes' },
+                ...scopeOptions.map((s) => ({ value: s, label: toTitleCase(s) }))
+              ]}
+              searchPlaceholder="Filter scope..."
+            />
           </div>
 
           {/* 3. Designer Filter Dropdown */}
@@ -668,21 +671,18 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               value={designerFilter}
-              onChange={(e) => {
-                setDesignerFilter(e.target.value);
+              onChange={(val) => {
+                setDesignerFilter(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">All Designers ({designerOptions.length})</option>
-              {designerOptions.map((d) => (
-                <option key={d} value={d} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {d}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: `All Designers (${designerOptions.length})` },
+                ...designerOptions.map((d) => ({ value: d, label: d }))
+              ]}
+              searchPlaceholder="Filter designer..."
+            />
           </div>
 
           {/* 4. Project Status Filter Dropdown */}
@@ -695,21 +695,18 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
+              onChange={(val) => {
+                setStatusFilter(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">All Statuses</option>
-              {statusOptions.map((s) => (
-                <option key={s} value={s} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {toTitleCase(s)}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Statuses' },
+                ...statusOptions.map((s) => ({ value: s, label: toTitleCase(s) }))
+              ]}
+              searchPlaceholder="Filter status..."
+            />
           </div>
 
           {/* 5. Timeline Month Dropdown */}
@@ -722,20 +719,15 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               value={selectedMonth}
-              onChange={(e) => {
-                setSelectedMonth(e.target.value);
+              onChange={(val) => {
+                setSelectedMonth(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              {monthOptions.map((m) => (
-                <option key={m.value} value={m.value} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {m.label}
-                </option>
-              ))}
-            </select>
+              options={monthOptions}
+              searchPlaceholder="Filter month..."
+            />
           </div>
 
           {/* 6. Timeline Year Dropdown */}
@@ -748,21 +740,18 @@ export default function ProjectsDirectory({
                 </span>
               )}
             </label>
-            <select
+            <SearchableSelect
               value={selectedYear}
-              onChange={(e) => {
-                setSelectedYear(e.target.value);
+              onChange={(val) => {
+                setSelectedYear(val);
                 setCurrentPage(1);
               }}
-              className="w-full text-xs font-medium py-2 px-2.5 min-h-[38px] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-all cursor-pointer shadow-sm truncate"
-            >
-              <option value="all" className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">All Years</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr} className="bg-white dark:bg-[#1E1E1E] text-neutral-900 dark:text-neutral-100 py-2">
-                  {yr}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Years' },
+                ...availableYears.map((yr) => ({ value: String(yr), label: String(yr) }))
+              ]}
+              searchPlaceholder="Filter year..."
+            />
           </div>
         </div>
 
@@ -1252,7 +1241,7 @@ export default function ProjectsDirectory({
         </div>
       )}
 
-      {/* Admin-Grade Add Project Modal */}
+      {/* Admin-Grade Add Project Modal (Single Authoritative Instance) */}
       {isAddModalOpen && (
         <AddProjectModal
           isOpen={isAddModalOpen}
@@ -1262,7 +1251,17 @@ export default function ProjectsDirectory({
           pricingRules={pricingRules}
           commissionRules={commissionRules}
           existingProjects={projects}
+          currentUser={currentUser}
           onProjectCreated={async (newProj) => {
+            // Ensure newly created project is never hidden behind active filters or pagination
+            setSearchQuery('');
+            setClientFilter('all');
+            setScopeFilter('all');
+            setStatusFilter('all');
+            setDesignerFilter('all');
+            setSelectedYear('all');
+            setSelectedMonth('all');
+            setCurrentPage(1);
             if (onProjectCreated) {
               await onProjectCreated(newProj);
             }

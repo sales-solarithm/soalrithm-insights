@@ -4,17 +4,17 @@ import {
   onSnapshot,
   doc,
   setDoc,
+  getDocs,
   deleteDoc,
   updateDoc,
-  runTransaction,
-  writeBatch
+  runTransaction
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { COLLECTIONS } from '@/src/config/schema';
+import { sanitizeFirestorePayload } from './firestoreSanitizer';
 import {
   InvoiceData,
   InvoiceSettings,
-  InvoiceClient,
   InvoiceRow,
   defaultSettings,
   STORAGE_KEYS,
@@ -23,15 +23,14 @@ import {
   uid,
   calculateInvoiceTotals,
   generateNextInvoiceNumber,
-  safeNum,
+  extractInvoiceSequenceNumber,
   compareInvoicesDateDesc,
   isInvoiceGST
 } from './invoicePdfEngine';
 import {
   CompanySettings,
   getInitialCompanySettings,
-  defaultCompanySettings,
-  COMPANY_STORAGE_KEYS
+  defaultCompanySettings
 } from './useCompanySettings';
 import { syncInvoiceProjectsToFirestore } from './projectSync';
 
@@ -130,7 +129,7 @@ function getInitialSettings(): InvoiceSettings {
 function getInitialInvoices(): InvoiceData[] {
   if (typeof window === 'undefined') return [];
   try {
-    const rawInvoices = localStorage.getItem('invoices') || localStorage.getItem('billing') || localStorage.getItem(STORAGE_KEYS.invoices);
+    const rawInvoices = localStorage.getItem(STORAGE_KEYS.invoices) || localStorage.getItem('invoices') || localStorage.getItem('billing');
     if (rawInvoices) {
       const parsedI = JSON.parse(rawInvoices);
       if (Array.isArray(parsedI)) return [...parsedI].sort(compareInvoicesDateDesc);
@@ -141,26 +140,149 @@ function getInitialInvoices(): InvoiceData[] {
   return [];
 }
 
+function computeMaxSequenceNext(
+  invoicesList: InvoiceData[],
+  isGstStream: boolean,
+  fallbackNextInvNo: string
+): string {
+  const candidates = invoicesList
+    .filter((inv) => isInvoiceGST(inv) === isGstStream && typeof inv.invNo === 'string' && inv.invNo.trim().length > 0)
+    .map((inv) => ({
+      invNo: inv.invNo.trim(),
+      seq: extractInvoiceSequenceNumber(inv.invNo)
+    }))
+    .filter((x) => x.seq > 0);
+
+  let highestNext = fallbackNextInvNo;
+  let highestSeq = extractInvoiceSequenceNumber(fallbackNextInvNo);
+
+  for (const item of candidates) {
+    const nextFromInv = generateNextInvoiceNumber(item.invNo);
+    const nextSeq = extractInvoiceSequenceNumber(nextFromInv);
+    if (nextSeq > highestSeq) {
+      highestSeq = nextSeq;
+      highestNext = nextFromInv;
+    }
+  }
+
+  return highestNext;
+}
+
 export function useBillingState() {
   const [settings, setSettingsState] = useState<InvoiceSettings>(getInitialSettings);
   const [invoices, setInvoicesState] = useState<InvoiceData[]>(getInitialInvoices);
   const [currentInvoice, setCurrentInvoice] = useState<InvoiceData>(() => blankInvoice(getInitialSettings()));
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
-  const hasMigratedRef = useRef(false);
 
   const invoicesRef = useRef<InvoiceData[]>(invoices);
   useEffect(() => {
     invoicesRef.current = invoices;
   }, [invoices]);
 
+  const settingsRef = useRef<InvoiceSettings>(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const billingSettingsExistsRef = useRef<boolean | null>(null);
+  const invoicesLoadedFromFirestoreRef = useRef<boolean>(false);
+  const hasAttemptedSeedRef = useRef<boolean>(false);
+
+  const trySeedBillingSettingsOnce = useCallback(async (firestoreInvoices: InvoiceData[]) => {
+    if (!db) return;
+    if (hasAttemptedSeedRef.current) return;
+    if (billingSettingsExistsRef.current !== false) return;
+    if (!invoicesLoadedFromFirestoreRef.current) return;
+
+    hasAttemptedSeedRef.current = true;
+    const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
+    const cur = settingsRef.current;
+
+    const seededNextGst = computeMaxSequenceNext(
+      firestoreInvoices,
+      true,
+      cur.nextGstInvNo || cur.nextInvNo || 'IN-SRD-2026-38'
+    );
+    const seededNextNonGst = computeMaxSequenceNext(
+      firestoreInvoices,
+      false,
+      cur.nextNonGstInvNo || 'BILL-SRD-2026-01'
+    );
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(billingSettingsRef);
+        if (snap.exists()) return;
+        const seedPayload = sanitizeFirestorePayload({
+          nextGstInvNo: seededNextGst,
+          nextInvNo: seededNextGst,
+          nextNonGstInvNo: seededNextNonGst,
+          terms: Array.isArray(cur.terms) && cur.terms.length ? cur.terms : defaultSettings().terms,
+          defaultGST: cur.defaultGST || defaultSettings().defaultGST,
+          updatedAt: new Date().toISOString()
+        });
+        tx.set(billingSettingsRef, seedPayload, { merge: true });
+      });
+    } catch (err) {
+      console.warn('[useBillingState] Failed seeding /metadata/billingSettings:', err);
+      hasAttemptedSeedRef.current = false;
+    }
+  }, []);
+
+  // Firestore real-time subscription for shared /metadata/billingSettings across all owners
+  useEffect(() => {
+    if (!db) return;
+    const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
+    const unsubscribe = onSnapshot(
+      billingSettingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          billingSettingsExistsRef.current = true;
+          const remote = snap.data() as Partial<InvoiceSettings>;
+          setSettingsState((prev) => {
+            const nextGst = remote.nextGstInvNo || remote.nextInvNo || prev.nextGstInvNo || prev.nextInvNo;
+            const nextNonGst = remote.nextNonGstInvNo || prev.nextNonGstInvNo;
+            const merged: InvoiceSettings = {
+              ...prev,
+              terms: Array.isArray(remote.terms) && remote.terms.length ? remote.terms : prev.terms,
+              defaultGST: remote.defaultGST ? { ...prev.defaultGST, ...remote.defaultGST } : prev.defaultGST,
+              nextInvNo: nextGst,
+              nextGstInvNo: nextGst,
+              nextNonGstInvNo: nextNonGst
+            };
+            settingsRef.current = merged;
+            try {
+              localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(merged));
+            } catch (e) {
+              console.error('Error caching billingSettings to localStorage:', e);
+            }
+            return merged;
+          });
+        } else {
+          billingSettingsExistsRef.current = false;
+          if (invoicesLoadedFromFirestoreRef.current) {
+            void trySeedBillingSettingsOnce(invoicesRef.current);
+          }
+        }
+      },
+      (err) => {
+        console.warn('[useBillingState] Error subscribing to /metadata/billingSettings:', err);
+      }
+    );
+    return () => unsubscribe();
+  }, [trySeedBillingSettingsOnce]);
+
   // Firestore subscription for invoices collection
   useEffect(() => {
+    if (!db) {
+      setIsLoaded(true);
+      return;
+    }
     const invoicesCollRef = collection(db, COLLECTIONS.INVOICES);
     const unsubscribe = onSnapshot(
       invoicesCollRef,
-      async (snapshot) => {
-        // Point 1: Explicitly map document ID to prevent ID collisions or undefined drop
+      (snapshot) => {
         const firestoreInvoices = snapshot.docs.map((d) => {
           const raw = d.data() as InvoiceData;
           return {
@@ -169,48 +291,20 @@ export function useBillingState() {
           };
         });
 
-        // Point 4: Self-Healing Local Storage Rescue
-        // Check localStorage for invoices whose invNo or id is missing from Firestore snapshot
-        try {
-          const localInvoices = getInitialInvoices();
-          if (localInvoices.length > 0) {
-            const existingIds = new Set(firestoreInvoices.map((inv) => inv.id));
-            const existingInvNos = new Set(
-              firestoreInvoices.map((inv) => (inv.invNo || '').trim().toLowerCase()).filter(Boolean)
-            );
-
-            const deletedIdsRaw = typeof window !== 'undefined' ? localStorage.getItem('solarithm_deleted_invoice_ids') : null;
-            const deletedIds = new Set<string>(deletedIdsRaw ? JSON.parse(deletedIdsRaw) : []);
-
-            const lostInvoices = localInvoices.filter((loc) => {
-              if (!loc) return false;
-              if (loc.id && deletedIds.has(loc.id)) return false;
-              const locNo = (loc.invNo || '').trim().toLowerCase();
-              if (locNo && deletedIds.has(locNo)) return false;
-              const hasMatchingId = loc.id && existingIds.has(loc.id);
-              const hasMatchingNo = locNo && existingInvNos.has(locNo);
-              // If neither id nor invNo exists in Firestore, it was lost or unsynced
-              return !hasMatchingId && !hasMatchingNo;
-            });
-
-            if (lostInvoices.length > 0 && db) {
-              console.info(`[BillingRescue] Rescuing ${lostInvoices.length} local invoice(s) missing from Firestore...`);
-              await Promise.all(
-                lostInvoices.map((inv) => {
-                  const targetId = inv.id || uid('inv');
-                  const payload = { ...inv, id: targetId };
-                  return setDoc(doc(db, COLLECTIONS.INVOICES, targetId), payload, { merge: true });
-                })
-              );
-            }
-          }
-        } catch (e) {
-          console.warn('[BillingRescue] Local invoice recovery notice:', e);
-        }
-
         const sortedInvoices = [...firestoreInvoices].sort(compareInvoicesDateDesc);
+        invoicesRef.current = sortedInvoices;
+        invoicesLoadedFromFirestoreRef.current = true;
         setInvoicesState(sortedInvoices);
+        try {
+          localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sortedInvoices));
+        } catch (e) {
+          console.error('Error caching Firestore invoices to localStorage:', e);
+        }
         setIsLoaded(true);
+
+        if (billingSettingsExistsRef.current === false) {
+          void trySeedBillingSettingsOnce(sortedInvoices);
+        }
       },
       (err) => {
         console.error('Error subscribing to invoices collection:', err);
@@ -218,7 +312,23 @@ export function useBillingState() {
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [trySeedBillingSettingsOnce]);
+
+  // Auto-refresh untouched new drafts when another owner advances nextGstInvNo / nextNonGstInvNo
+  useEffect(() => {
+    setCurrentInvoice((prev) => {
+      if (!prev._isNew || isDirty) return prev;
+      const isGst = typeof prev.isGstInvoice === 'boolean' ? prev.isGstInvoice : isInvoiceGST(prev);
+      const latestInvNo = isGst
+        ? (settings.nextGstInvNo || settings.nextInvNo || prev.invNo)
+        : (settings.nextNonGstInvNo || prev.invNo);
+      if (!latestInvNo || prev.invNo === latestInvNo) return prev;
+      return {
+        ...prev,
+        invNo: latestInvNo
+      };
+    });
+  }, [settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo, isDirty]);
 
   // Sync with global company settings updates
   useEffect(() => {
@@ -245,14 +355,32 @@ export function useBillingState() {
         }));
       }
     };
-    window.addEventListener((COMPANY_STORAGE_KEYS as any).updateEvent || 'solarithm_company_settings_updated', handleCompanyUpdate);
-    return () => window.removeEventListener((COMPANY_STORAGE_KEYS as any).updateEvent || 'solarithm_company_settings_updated', handleCompanyUpdate);
+    window.addEventListener('solarithm_company_settings_changed', handleCompanyUpdate);
+    return () => window.removeEventListener('solarithm_company_settings_changed', handleCompanyUpdate);
   }, []);
 
-  const saveSettings = useCallback((newSettings: InvoiceSettings) => {
-    setSettingsState(newSettings);
+  const saveSettings = useCallback(async (newSettings: InvoiceSettings) => {
+    const normalizedSettings: InvoiceSettings = {
+      ...newSettings,
+      nextInvNo: newSettings.nextGstInvNo || newSettings.nextInvNo,
+      nextGstInvNo: newSettings.nextGstInvNo || newSettings.nextInvNo
+    };
+
+    if (db) {
+      await setDoc(
+        doc(db, 'metadata', 'billingSettings'),
+        sanitizeFirestorePayload({
+          ...normalizedSettings,
+          updatedAt: new Date().toISOString()
+        }),
+        { merge: true }
+      );
+    }
+
+    settingsRef.current = normalizedSettings;
+    setSettingsState(normalizedSettings);
     try {
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(newSettings));
+      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(normalizedSettings));
     } catch (e) {
       console.error('Error saving settings to localStorage:', e);
     }
@@ -261,10 +389,9 @@ export function useBillingState() {
   const saveInvoices = useCallback(
     (newInvoices: InvoiceData[]) => {
       const sorted = [...newInvoices].sort(compareInvoicesDateDesc);
+      invoicesRef.current = sorted;
       setInvoicesState(sorted);
       try {
-        localStorage.setItem('invoices', JSON.stringify(sorted));
-        localStorage.setItem('billing', JSON.stringify(sorted));
         localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(sorted));
       } catch (e) {
         console.error('Error mirroring invoices to localStorage:', e);
@@ -277,11 +404,11 @@ export function useBillingState() {
 
   const startNewInvoice = useCallback((isGst: boolean = true) => {
     const company = typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings();
-    const fresh = blankInvoice(settings, company, isGst);
+    const fresh = blankInvoice(settingsRef.current, company, isGst);
     setCurrentInvoice(fresh);
     setIsDirty(false);
     return fresh;
-  }, [settings]);
+  }, []);
 
   const loadInvoice = useCallback((id: string) => {
     const found = invoices.find((x) => x.id === id);
@@ -310,13 +437,14 @@ export function useBillingState() {
   const duplicateInvoice = useCallback(() => {
     if (currentInvoice._isNew) return null;
     const isGst = isInvoiceGST(currentInvoice);
+    const curSettings = settingsRef.current;
     const copy: InvoiceData = JSON.parse(JSON.stringify(currentInvoice));
     copy.id = uid('inv');
     copy._isNew = true;
     copy.isGstInvoice = isGst;
     copy.invNo = isGst
-      ? (settings.nextGstInvNo || settings.nextInvNo || 'IN-SRD-2026-38')
-      : (settings.nextNonGstInvNo || 'BILL-SRD-2026-01');
+      ? (curSettings.nextGstInvNo || curSettings.nextInvNo || 'IN-SRD-2026-38')
+      : (curSettings.nextNonGstInvNo || 'BILL-SRD-2026-01');
     copy.status = 'PENDING';
     copy.amountReceived = 0;
     copy.invDate = todayISO();
@@ -327,10 +455,10 @@ export function useBillingState() {
     setCurrentInvoice(copy);
     setIsDirty(true);
     return copy;
-  }, [currentInvoice, settings.nextGstInvNo, settings.nextNonGstInvNo, settings.nextInvNo]);
+  }, [currentInvoice]);
 
   const saveCurrentDraft = useCallback(
-    (invoiceToSave: InvoiceData) => {
+    async (invoiceToSave: InvoiceData) => {
       const totals = calculateInvoiceTotals(
         invoiceToSave.rows,
         invoiceToSave.sgst,
@@ -339,116 +467,226 @@ export function useBillingState() {
         invoiceToSave.advance
       );
 
-      // Preserve ID when editing existing invoice:
-      // If invoiceToSave._isNew is false (or not set) and invoiceToSave.id matches an existing invoice in invoices,
-      // preserve invoiceToSave.id and update in-place.
-      let effectiveId: string;
-      const isExistingInvoice = !invoiceToSave._isNew && invoiceToSave.id && invoices.some((inv) => inv.id === invoiceToSave.id);
+      const currentList = invoicesRef.current;
+      const isNewDraft = Boolean(invoiceToSave._isNew);
+      const isExistingInvoice =
+        !isNewDraft &&
+        Boolean(invoiceToSave.id) &&
+        currentList.some((inv) => inv.id === invoiceToSave.id);
 
-      if (isExistingInvoice) {
-        effectiveId = invoiceToSave.id;
-      } else {
-        effectiveId = invoiceToSave.id || uid('inv');
-      }
+      const effectiveId = isExistingInvoice ? invoiceToSave.id : (invoiceToSave.id || uid('inv'));
+      const isGst =
+        typeof invoiceToSave.isGstInvoice === 'boolean'
+          ? invoiceToSave.isGstInvoice
+          : isInvoiceGST(invoiceToSave);
 
-      const isGst = typeof invoiceToSave.isGstInvoice === 'boolean'
-        ? invoiceToSave.isGstInvoice
-        : isInvoiceGST(invoiceToSave);
-
-      const data: InvoiceData = {
+      const nowIso = new Date().toISOString();
+      const baseData: InvoiceData = {
         ...invoiceToSave,
         id: effectiveId,
         isGstInvoice: isGst,
         totals,
-        updatedAt: new Date().toISOString()
+        updatedAt: nowIso
       };
 
-      if (data._isNew) {
-        if (isGst) {
-          const currentGstCounter = settings.nextGstInvNo || settings.nextInvNo;
-          if (data.invNo === currentGstCounter) {
-            const nextGst = generateNextInvoiceNumber(data.invNo);
-            const updatedSettings = {
-              ...settings,
-              nextGstInvNo: nextGst,
-              nextInvNo: nextGst
+      let finalSavedData: InvoiceData;
+      let updatedSettingsSnapshot: InvoiceSettings | null = null;
+
+      if (db) {
+        if (isNewDraft) {
+          const billingSettingsRef = doc(db, 'metadata', 'billingSettings');
+          const invoiceDocRef = doc(db, COLLECTIONS.INVOICES, effectiveId);
+
+          // Fetch all existing invoice numbers from Firestore to detect collisions before and across concurrent saves
+          const existingSnap = await getDocs(collection(db, COLLECTIONS.INVOICES));
+          const takenInvNos = new Set<string>();
+          existingSnap.forEach((d) => {
+            if (d.id === effectiveId) return;
+            const raw = d.data() as Partial<InvoiceData>;
+            if (raw?.invNo && typeof raw.invNo === 'string') {
+              takenInvNos.add(raw.invNo.trim().toUpperCase());
+            }
+          });
+          currentList.forEach((inv) => {
+            if (inv.id !== effectiveId && inv.invNo) {
+              takenInvNos.add(inv.invNo.trim().toUpperCase());
+            }
+          });
+
+          const curSettings = settingsRef.current;
+          const localCounterAtStart = isGst
+            ? String(curSettings.nextGstInvNo || curSettings.nextInvNo || 'IN-SRD-2026-38').trim()
+            : String(curSettings.nextNonGstInvNo || 'BILL-SRD-2026-01').trim();
+
+          const txResult = await runTransaction(db, async (tx) => {
+            const [settingsSnap, existingInvDoc] = await Promise.all([
+              tx.get(billingSettingsRef),
+              tx.get(invoiceDocRef)
+            ]);
+
+            const remoteSettings = settingsSnap.exists() ? (settingsSnap.data() as Partial<InvoiceSettings>) : {};
+            const liveCounter = isGst
+              ? String(remoteSettings.nextGstInvNo || remoteSettings.nextInvNo || localCounterAtStart).trim()
+              : String(remoteSettings.nextNonGstInvNo || localCounterAtStart).trim();
+
+            const norm = (val: string) => String(val || '').trim().toUpperCase();
+            const submittedNo = String(baseData.invNo || '').trim();
+            const submittedMatchedLocal = norm(submittedNo) === norm(localCounterAtStart);
+            const submittedMatchedLive = norm(submittedNo) === norm(liveCounter);
+            const isSubmittedTaken = !submittedNo || takenInvNos.has(norm(submittedNo));
+
+            let assignedInvNo = submittedNo || liveCounter;
+            if (
+              isSubmittedTaken ||
+              (submittedMatchedLocal && norm(liveCounter) !== norm(localCounterAtStart))
+            ) {
+              assignedInvNo = liveCounter;
+            }
+
+            let guard = 0;
+            while (takenInvNos.has(norm(assignedInvNo)) && guard < 200) {
+              assignedInvNo = generateNextInvoiceNumber(assignedInvNo);
+              guard++;
+            }
+
+            const txNow = new Date().toISOString();
+            const invoicePayload = sanitizeFirestorePayload({
+              ...baseData,
+              invNo: assignedInvNo,
+              createdAt: existingInvDoc.exists()
+                ? (existingInvDoc.data()?.createdAt || baseData.createdAt || txNow)
+                : (baseData.createdAt || txNow),
+              updatedAt: txNow
+            }) as InvoiceData;
+            delete invoicePayload._isNew;
+
+            tx.set(invoiceDocRef, invoicePayload, { merge: true });
+
+            const nextCounterValue = generateNextInvoiceNumber(assignedInvNo);
+            const shouldIncrementCounter =
+              norm(assignedInvNo) === norm(liveCounter) ||
+              submittedMatchedLive ||
+              submittedMatchedLocal ||
+              isSubmittedTaken;
+
+            let nextMergedSettings: InvoiceSettings = {
+              ...curSettings,
+              terms: Array.isArray(remoteSettings.terms) && remoteSettings.terms.length
+                ? remoteSettings.terms
+                : curSettings.terms,
+              defaultGST: remoteSettings.defaultGST
+                ? { ...curSettings.defaultGST, ...remoteSettings.defaultGST }
+                : curSettings.defaultGST,
+              nextGstInvNo: remoteSettings.nextGstInvNo || remoteSettings.nextInvNo || curSettings.nextGstInvNo,
+              nextInvNo: remoteSettings.nextGstInvNo || remoteSettings.nextInvNo || curSettings.nextInvNo,
+              nextNonGstInvNo: remoteSettings.nextNonGstInvNo || curSettings.nextNonGstInvNo
             };
-            saveSettings(updatedSettings);
-          }
+
+            if (shouldIncrementCounter) {
+              const settingsPatch: Record<string, any> = {
+                updatedAt: txNow
+              };
+              if (!settingsSnap.exists()) {
+                settingsPatch.terms = nextMergedSettings.terms;
+                settingsPatch.defaultGST = nextMergedSettings.defaultGST;
+              }
+              if (isGst) {
+                settingsPatch.nextGstInvNo = nextCounterValue;
+                settingsPatch.nextInvNo = nextCounterValue;
+                if (!settingsSnap.exists()) {
+                  settingsPatch.nextNonGstInvNo = nextMergedSettings.nextNonGstInvNo || 'BILL-SRD-2026-01';
+                }
+                nextMergedSettings = {
+                  ...nextMergedSettings,
+                  nextGstInvNo: nextCounterValue,
+                  nextInvNo: nextCounterValue
+                };
+              } else {
+                settingsPatch.nextNonGstInvNo = nextCounterValue;
+                if (!settingsSnap.exists()) {
+                  const gstCurr = nextMergedSettings.nextGstInvNo || nextMergedSettings.nextInvNo || 'IN-SRD-2026-38';
+                  settingsPatch.nextGstInvNo = gstCurr;
+                  settingsPatch.nextInvNo = gstCurr;
+                }
+                nextMergedSettings = {
+                  ...nextMergedSettings,
+                  nextNonGstInvNo: nextCounterValue
+                };
+              }
+              tx.set(billingSettingsRef, sanitizeFirestorePayload(settingsPatch), { merge: true });
+            }
+
+            return {
+              savedInvoice: invoicePayload,
+              updatedSettings: nextMergedSettings
+            };
+          });
+
+          finalSavedData = txResult.savedInvoice;
+          updatedSettingsSnapshot = txResult.updatedSettings;
         } else {
-          if (data.invNo === settings.nextNonGstInvNo) {
-            const nextNonGst = generateNextInvoiceNumber(data.invNo);
-            const updatedSettings = {
-              ...settings,
-              nextNonGstInvNo: nextNonGst
-            };
-            saveSettings(updatedSettings);
+          // Existing invoice edit: persist directly to /invoices/{data.id} so all owners see changes immediately
+          const cleanPayload = sanitizeFirestorePayload({ ...baseData }) as InvoiceData;
+          delete cleanPayload._isNew;
+          await setDoc(doc(db, COLLECTIONS.INVOICES, effectiveId), cleanPayload, { merge: true });
+          finalSavedData = cleanPayload;
+        }
+      } else {
+        // Offline / no-db fallback
+        const localPayload = sanitizeFirestorePayload({ ...baseData }) as InvoiceData;
+        if (isNewDraft) {
+          const curSettings = settingsRef.current;
+          if (isGst) {
+            const currentGstCounter = curSettings.nextGstInvNo || curSettings.nextInvNo;
+            if (localPayload.invNo === currentGstCounter) {
+              const nextGst = generateNextInvoiceNumber(localPayload.invNo);
+              updatedSettingsSnapshot = { ...curSettings, nextGstInvNo: nextGst, nextInvNo: nextGst };
+            }
+          } else if (localPayload.invNo === curSettings.nextNonGstInvNo) {
+            const nextNonGst = generateNextInvoiceNumber(localPayload.invNo);
+            updatedSettingsSnapshot = { ...curSettings, nextNonGstInvNo: nextNonGst };
           }
         }
-        delete data._isNew;
+        delete localPayload._isNew;
+        finalSavedData = localPayload;
       }
 
-      const updatedInvoices = [...invoices];
-      const idx = updatedInvoices.findIndex((inv) => inv.id === data.id);
+      if (updatedSettingsSnapshot) {
+        settingsRef.current = updatedSettingsSnapshot;
+        setSettingsState(updatedSettingsSnapshot);
+        try {
+          localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(updatedSettingsSnapshot));
+        } catch (e) {
+          console.error('Error updating settings in localStorage:', e);
+        }
+      }
+
+      const updatedInvoices = [...currentList];
+      const idx = updatedInvoices.findIndex((inv) => inv.id === finalSavedData.id);
       if (idx >= 0) {
-        updatedInvoices[idx] = data;
+        updatedInvoices[idx] = finalSavedData;
       } else {
-        updatedInvoices.push(data);
+        updatedInvoices.push(finalSavedData);
       }
       updatedInvoices.sort(compareInvoicesDateDesc);
-
+      invoicesRef.current = updatedInvoices;
       setInvoicesState(updatedInvoices);
       try {
-        localStorage.setItem('invoices', JSON.stringify(updatedInvoices));
-        localStorage.setItem('billing', JSON.stringify(updatedInvoices));
         localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updatedInvoices));
       } catch (e) {
         console.error('Error mirroring invoices to localStorage:', e);
       }
 
-      // Write only the single changed document -- avoids rewriting every invoice in Firestore
-      setDoc(doc(db, COLLECTIONS.INVOICES, data.id), data, { merge: true }).catch((e) =>
-        console.error('Error saving invoice to Firestore:', e)
-      );
-
-      setCurrentInvoice(data);
+      setCurrentInvoice(finalSavedData);
       setIsDirty(false);
-      return data;
+      return finalSavedData;
     },
-    [invoices, settings, saveSettings]
+    []
   );
 
   const deleteInvoice = useCallback(
     async (id: string) => {
-      const targetInv = invoicesRef.current.find((x) => x.id === id);
-      const targetNo = targetInv?.invNo ? targetInv.invNo.trim().toLowerCase() : '';
-
-      // Persist deleted ID and invNo to prevent self-healing resurrection
-      if (typeof window !== 'undefined') {
-        try {
-          const rawDel = localStorage.getItem('solarithm_deleted_invoice_ids');
-          const deletedSet = new Set<string>(rawDel ? JSON.parse(rawDel) : []);
-          if (id) deletedSet.add(id);
-          if (targetNo) deletedSet.add(targetNo);
-          localStorage.setItem('solarithm_deleted_invoice_ids', JSON.stringify(Array.from(deletedSet)));
-        } catch (e) {
-          console.warn('Error saving deleted invoice ID:', e);
-        }
-      }
-
-      const updated = invoicesRef.current.filter((x) => x.id !== id).sort(compareInvoicesDateDesc);
-      invoicesRef.current = updated;
-      setInvoicesState(updated);
-
-      try {
-        localStorage.setItem('invoices', JSON.stringify(updated));
-        localStorage.setItem('billing', JSON.stringify(updated));
-        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updated));
-      } catch (e) {
-        console.error('Error updating local storage on delete:', e);
-      }
-
-      // Mutate ONLY the single deleted document in Firestore
+      // Mutate ONLY the single deleted document in Firestore first
       if (db && id) {
         try {
           await deleteDoc(doc(db, COLLECTIONS.INVOICES, id));
@@ -458,12 +696,22 @@ export function useBillingState() {
         }
       }
 
+      const updated = invoicesRef.current.filter((x) => x.id !== id).sort(compareInvoicesDateDesc);
+      invoicesRef.current = updated;
+      setInvoicesState(updated);
+
+      try {
+        localStorage.setItem(STORAGE_KEYS.invoices, JSON.stringify(updated));
+      } catch (e) {
+        console.error('Error updating local storage on delete:', e);
+      }
+
       if (currentInvoice.id === id) {
-        setCurrentInvoice(blankInvoice(settings));
+        setCurrentInvoice(blankInvoice(settingsRef.current));
         setIsDirty(false);
       }
     },
-    [currentInvoice.id, settings]
+    [currentInvoice.id]
   );
 
   const updateInvoiceStatus = useCallback(

@@ -1137,13 +1137,18 @@ export async function exportInvoicePDF(
 
   const effectiveCompany = companySettingsOverride || (typeof window !== 'undefined' ? getInitialCompanySettings() : defaultCompanySettings());
 
+  const isGst = isInvoiceGST(data);
+  const targetCompanyBank = isGst
+    ? (effectiveCompany.gstBank || effectiveCompany.bank)
+    : (effectiveCompany.nonGstBank || effectiveCompany.bank);
+
   const effectiveBank = {
-    name: (effectiveCompany.bank?.name || settings.bank?.name || data.bank?.name || '').trim(),
-    acc: safeStringIdentifier(effectiveCompany.bank?.acc || settings.bank?.acc || data.bank?.acc || '').trim(),
-    accName: (effectiveCompany.bank?.accName || settings.bank?.accName || data.bank?.accName || '').trim(),
-    ifsc: safeStringIdentifier(effectiveCompany.bank?.ifsc || settings.bank?.ifsc || data.bank?.ifsc || '').toUpperCase().trim(),
-    upi: (effectiveCompany.bank?.upi || settings.bank?.upi || data.bank?.upi || '').trim(),
-    branch: (effectiveCompany.bank?.branch || settings.bank?.branch || data.bank?.branch || '').trim()
+    name: (targetCompanyBank?.name || (isGst ? settings.bank?.name : '') || data.bank?.name || '').trim(),
+    acc: safeStringIdentifier(targetCompanyBank?.acc || (isGst ? settings.bank?.acc : '') || data.bank?.acc || '').trim(),
+    accName: (targetCompanyBank?.accName || (isGst ? settings.bank?.accName : '') || data.bank?.accName || '').trim(),
+    ifsc: safeStringIdentifier(targetCompanyBank?.ifsc || (isGst ? settings.bank?.ifsc : '') || data.bank?.ifsc || '').toUpperCase().trim(),
+    upi: (targetCompanyBank?.upi || (isGst ? settings.bank?.upi : '') || data.bank?.upi || '').trim(),
+    branch: (targetCompanyBank?.branch || (isGst ? settings.bank?.branch : '') || data.bank?.branch || '').trim()
   };
 
   const refreshedData: InvoiceData = {

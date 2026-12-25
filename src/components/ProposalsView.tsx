@@ -19,6 +19,12 @@ import {
 } from 'lucide-react';
 import { COLLECTIONS } from '@/src/config/schema';
 import { parseSafeDate, formatSafeDate } from '@/src/lib/projectUtils';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
+import SearchableSelect from './SearchableSelect';
 
 export interface ProposalsViewProps {
   proposals?: any[];
@@ -101,20 +107,11 @@ function formatProposalDate(dateVal: any): string {
 }
 
 /**
- * Format Pricing Category / Tier (e.g., "T7k", "T0 Bhimani", "T1")
+ * Format Pricing Category / Tier canonically (e.g., "T7k", "T0 Bhimani", "T8 Ele", "T1")
  */
-function formatCategoryTier(val: string | undefined): string {
+function formatCategoryTier(val: string | undefined, canonicalList: string[] = []): string {
   if (!val) return '—';
-  const clean = val.trim();
-  const upper = clean.toUpperCase();
-
-  if (upper.includes('BHIMANI')) {
-    return 'T0 Bhimani';
-  }
-  if (upper === 'T7K') {
-    return 'T7k';
-  }
-  return upper;
+  return resolveCanonicalCategory(val, canonicalList) || '—';
 }
 
 export type ProposalStatusCategory = 'all' | 'approved' | 'pending' | 'draft';
@@ -145,6 +142,32 @@ export default function ProposalsView({
   const [statusFilter, setStatusFilter] = useState<ProposalStatusCategory>('all');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { canonicalCategories } = useDynamicTaxonomy(_pricingRules);
+
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
+    (_pricingRules || []).forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, _pricingRules]);
 
   // New Proposal Form State
   const [newPropNumber, setNewPropNumber] = useState('');
@@ -232,10 +255,12 @@ export default function ProposalsView({
     if (!newPropNumber.trim()) return;
 
     setIsSubmitting(true);
+    const canonicalCat =
+      resolveCanonicalCategory(newPropCategory, availableTiers) || newPropCategory.trim();
     const newRecord = {
       proposalNumber: newPropNumber.trim().toUpperCase(),
-      pricingCategory: newPropCategory.trim().toUpperCase(),
-      category: newPropCategory.trim().toUpperCase(),
+      pricingCategory: canonicalCat,
+      category: canonicalCat,
       status: newPropStatus,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -380,7 +405,10 @@ export default function ProposalsView({
               {filteredProposals.length > 0 ? (
                 filteredProposals.map((item) => {
                   const propNum = item.proposalNumber || item.id || 'SOL-PROP';
-                  const tierDisplay = formatCategoryTier(item.pricingCategory || item.category);
+                  const tierDisplay = formatCategoryTier(
+                    item.pricingCategory || item.category,
+                    availableTiers
+                  );
                   const dateDisplay = formatProposalDate(item.createdAt || item.date || item.proposalDate);
                   const normStatus = normalizeProposalStatus(item.status);
 
@@ -403,24 +431,28 @@ export default function ProposalsView({
 
                       {/* 3. STATUS (Inline Dropdown with standardized badges) */}
                       <td className="py-4 px-6">
-                        <select
+                        <SearchableSelect
+                          compact
+                          className="w-36"
                           value={normStatus}
-                          onChange={(e) => handleUpdateStatus(item, e.target.value)}
-                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg border cursor-pointer focus:outline-none transition-colors ${
+                          onChange={(val) => handleUpdateStatus(item, val)}
+                          options={[
+                            { value: 'approved', label: 'Approved' },
+                            { value: 'pending', label: 'Pending' },
+                            { value: 'draft', label: 'Draft' },
+                            { value: 'rejected', label: 'Rejected' }
+                          ]}
+                          searchPlaceholder="Status..."
+                          triggerClassName={
                             normStatus === 'approved'
-                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                              ? '!bg-emerald-500/10 !border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                               : normStatus === 'pending'
-                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-[#D4AF37]'
+                              ? '!bg-amber-500/10 !border-amber-500/30 text-amber-600 dark:text-[#D4AF37]'
                               : normStatus === 'draft'
-                              ? 'bg-gray-100 dark:bg-[#2A2A2A] border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300'
-                              : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          <option value="approved" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Approved</option>
-                          <option value="pending" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Pending</option>
-                          <option value="draft" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Draft</option>
-                          <option value="rejected" className="bg-white dark:bg-[#1E1E1E] text-gray-900 dark:text-white">Rejected</option>
-                        </select>
+                              ? '!bg-gray-100 dark:!bg-[#2A2A2A] !border-gray-300 dark:!border-gray-600'
+                              : '!bg-rose-500/10 !border-rose-500/30 text-rose-600 dark:text-rose-400'
+                          }
+                        />
                       </td>
 
                       {/* 4. DATE CREATED */}
@@ -497,34 +529,27 @@ export default function ProposalsView({
                 <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                   Pricing Category / Tier *
                 </label>
-                <select
+                <SearchableSelect
                   value={newPropCategory}
-                  onChange={(e) => setNewPropCategory(e.target.value)}
-                  className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white font-mono focus:border-[#D4AF37] focus:outline-none cursor-pointer"
-                >
-                  <option value="T1">T1 (Standard Residential / Commercial)</option>
-                  <option value="T2">T2 (Elevated / Industrial)</option>
-                  <option value="T3">T3 (Premium Enterprise)</option>
-                  <option value="T4">T4 (High Volume Turnkey)</option>
-                  <option value="T5">T5 (Strategic Corporate)</option>
-                  <option value="T6">T6 (Custom Utility)</option>
-                  <option value="T7K">T7k (Special Scale)</option>
-                  <option value="T0 BHIMANI">T0 Bhimani (Dedicated Client Tier)</option>
-                </select>
+                  onChange={setNewPropCategory}
+                  options={availableTiers.map((tier) => ({ value: tier, label: tier }))}
+                  searchPlaceholder="Search pricing tier..."
+                />
               </div>
 
               <div>
                 <label className="block text-gray-700 dark:text-gray-300 font-semibold mb-1">
                   Initial Status
                 </label>
-                <select
+                <SearchableSelect
                   value={newPropStatus}
-                  onChange={(e) => setNewPropStatus(e.target.value as any)}
-                  className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-3 py-2 text-gray-900 dark:text-white focus:border-[#D4AF37] focus:outline-none cursor-pointer"
-                >
-                  <option value="approved">Approved</option>
-                  <option value="pending">Pending</option>
-                </select>
+                  onChange={(val) => setNewPropStatus(val as any)}
+                  options={[
+                    { value: 'approved', label: 'Approved' },
+                    { value: 'pending', label: 'Pending' }
+                  ]}
+                  searchPlaceholder="Filter status..."
+                />
               </div>
 
               <div className="pt-3 flex justify-end gap-2 border-t border-gray-200 dark:border-[#2A2A2A]">

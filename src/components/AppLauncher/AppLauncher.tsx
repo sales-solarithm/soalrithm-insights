@@ -54,7 +54,7 @@ export default function AppLauncher({
   onNavigateToRegistry,
   portalMode = 'executive'
 }: AppLauncherProps) {
-  const { cachedApps } = useDataCache();
+  const { apps: cachedApps } = useDataCache();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [openTabs, setOpenTabs] = useState<BrowserTab[]>([]);
@@ -317,7 +317,7 @@ export default function AppLauncher({
       </div>
 
       {/* 2. TAB CONTENT VIEW */}
-      {activeTabId === null ? (
+      {!activeTab ? (
         /* ================= LAUNCHPAD CATALOG VIEW ================= */
         <div className="space-y-5 animate-fade-in">
           {/* Streamlined Launchpad Control Bar */}

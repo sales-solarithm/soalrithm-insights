@@ -6,8 +6,15 @@ import {
   addDoc,
   onSnapshot
 } from 'firebase/firestore';
-import { db } from '@/src/lib/firebase';
+import { db, auth } from '@/src/lib/firebase';
 import { COLLECTIONS, ScopeDocument } from '@/src/config/schema';
+import { sanitizeFirestorePayload } from '@/src/lib/firestoreSanitizer';
+import {
+  useDynamicTaxonomy,
+  normalizeCategoryKey,
+  resolveCanonicalCategory
+} from '@/src/lib/taxonomyService';
+import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import {
   findMatchingCapacityRow,
   calculateSlabCost,
@@ -16,7 +23,8 @@ import {
   isZeroOrPositive,
   safeNumber,
   normalizeSubService,
-  formatScopeTitleCase
+  formatScopeTitleCase,
+  toCanonicalScopeKey
 } from '@/src/lib/projectUtils';
 import {
   X,
@@ -26,14 +34,12 @@ import {
   Layers,
   Calendar,
   MapPin,
-  CheckCircle2,
   AlertCircle,
   Loader2,
   ShieldCheck,
   User,
   Sparkles,
   RotateCcw,
-  Search,
   Check
 } from 'lucide-react';
 
@@ -49,26 +55,47 @@ export interface AddProjectModalProps {
   currentUser?: any;
 }
 
-// Canonical Tier options
-export const CANONICAL_PRICING_TIERS = [
-  'T1',
-  'T2',
-  'T3',
-  'T4',
-  'T5',
-  'T6',
-  'T7',
-  'T8',
-  'T7k',
-  'T0 Bhimani'
-];
-
 // Helper to normalize strings for comparison
 const normalizeKey = (str: any) =>
   String(str || '')
     .toLowerCase()
     .replace(/[\s\-_]+/g, '')
     .trim();
+
+const normalizeSubKey = (val?: string | null) => {
+  const clean = String(val || '').toLowerCase().trim();
+  if (!clean || clean === 'n/a' || clean === 'standard' || clean === 'standard / none') {
+    return 'standard';
+  }
+  return clean;
+};
+
+const SCOPE_CANONICAL_ALIASES: Record<string, string[]> = {
+  ceiLayoutsIfpProcess: ['ceigIfp', 'ceiLayoutsIfp'],
+  ceigIfp: ['ceiLayoutsIfpProcess', 'ceiLayoutsIfp'],
+  ceiLayouts: ['ceig'],
+  ceig: ['ceiLayouts'],
+  preDesignCeiLayoutsIfpProcess: ['preDesignCeigIfp'],
+  preDesignCeigIfp: ['preDesignCeiLayoutsIfpProcess'],
+  postDesignCeiLayoutsIfpProcess: ['postDesignCeigIfp'],
+  postDesignCeigIfp: ['postDesignCeiLayoutsIfpProcess'],
+  preDesignPvsystCeigIfp: ['preDesignPvsystCeiLayoutsIfpProcess'],
+  postDesignPvsystCeigIfp: ['postDesignPvsystCeiLayoutsIfpProcess']
+};
+
+const getScopeMatchKeys = (raw: any): string[] => {
+  const rawStr = String(raw || '').trim();
+  if (!rawStr) return [];
+  const keys = new Set<string>();
+  const nk = normalizeKey(rawStr);
+  if (nk) keys.add(nk);
+  const ck = toCanonicalScopeKey(rawStr);
+  if (ck && ck !== 'scope') {
+    keys.add(ck);
+    (SCOPE_CANONICAL_ALIASES[ck] || []).forEach((alias) => keys.add(alias));
+  }
+  return Array.from(keys);
+};
 
 interface ScopeOption {
   id: string;
@@ -95,7 +122,8 @@ export default function AddProjectModal({
   commissionRules: externalCommissionRules = [],
   users = [],
   existingProjects = [],
-  onProjectCreated
+  onProjectCreated,
+  currentUser
 }: AddProjectModalProps) {
   // Live listeners for Firestore Universe SSOT collections
   const [internalPricingRules, setInternalPricingRules] = useState<any[]>([]);
@@ -137,7 +165,7 @@ export default function AddProjectModal({
 
     // 3. Subscribe to commissionRules
     const unsubComm = onSnapshot(
-      collection(db, 'commissionRules'),
+      collection(db, COLLECTIONS.COMMISSION_RULES),
       (snap) => {
         const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         setInternalCommissionRules(rules);
@@ -159,6 +187,33 @@ export default function AddProjectModal({
   const activeCommissionRules = useMemo(() => {
     return externalCommissionRules.length > 0 ? externalCommissionRules : internalCommissionRules;
   }, [externalCommissionRules, internalCommissionRules]);
+
+  const { canonicalCategories } = useDynamicTaxonomy(activePricingRules);
+
+  // Canonical Tier options derived strictly from Price Engine taxonomy
+  const availableTiers = useMemo(() => {
+    const map = new Map<string, string>();
+    const registerTier = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string' || !raw.trim()) return;
+      const key = normalizeCategoryKey(raw);
+      if (!key) return;
+      const canonical = resolveCanonicalCategory(raw, canonicalCategories);
+      if (!map.has(key)) {
+        map.set(key, canonical);
+      }
+    };
+
+    canonicalCategories.forEach(registerTier);
+    activePricingRules.forEach((r) => registerTier(r?.category || r?.pricingCategory || r?.tier));
+
+    if (map.size === 0) {
+      return ['T1', 'T2', 'T3', 'T4'];
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [canonicalCategories, activePricingRules]);
 
   // Suggested Project Number (e.g. SOL-2026-042)
   const suggestedNumber = useMemo(() => {
@@ -249,10 +304,8 @@ export default function AddProjectModal({
   const [projectDate, setProjectDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [status, setStatus] = useState<string>('Active');
 
-  // Client Selection State (Typeahead Combobox)
+  // Client Selection State
   const [selectedClientId, setSelectedClientId] = useState<string>('');
-  const [clientSearchQuery, setClientSearchQuery] = useState<string>('');
-  const [isClientDropdownOpen, setIsClientDropdownOpen] = useState<boolean>(false);
   const [clientName, setClientName] = useState<string>('');
   const [pricingCategory, setPricingCategory] = useState<string>('T1');
   const [location, setLocation] = useState<string>('Gujarat');
@@ -292,113 +345,80 @@ export default function AddProjectModal({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  // Combobox container ref for click-outside
-  const clientComboboxRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (clientComboboxRef.current && !clientComboboxRef.current.contains(e.target as Node)) {
-        setIsClientDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // Filtered clients for Typeahead Combobox
-  const filteredClients = useMemo(() => {
-    const q = clientSearchQuery.toLowerCase().trim();
-    if (!q) return clients;
-    return clients.filter((c) => {
-      const name = String(c.companyName || c.name || c.clientName || '').toLowerCase();
-      const city = String(c.city || '').toLowerCase();
-      const state = String(c.state || '').toLowerCase();
-      const gstin = String(c.gstin || '').toLowerCase();
-      const tier = String(c.pricingCategory || c.tier || '').toLowerCase();
-      return name.includes(q) || city.includes(q) || state.includes(q) || gstin.includes(q) || tier.includes(q);
-    });
-  }, [clients, clientSearchQuery]);
-
   // Selected client object
   const selectedClient = useMemo(() => {
     if (!selectedClientId) return null;
     return clients.find((c) => c.id === selectedClientId) || null;
   }, [clients, selectedClientId]);
 
+  const clientSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    return [...clients]
+      .sort((a, b) =>
+        String(a.companyName || a.name || a.clientName || '').localeCompare(
+          String(b.companyName || b.name || b.clientName || '')
+        )
+      )
+      .map((c) => {
+        const name = c.companyName || c.name || c.clientName || 'Unnamed';
+        const rawTier = c.pricingCategory || c.tier || 'T1';
+        const tier = resolveCanonicalCategory(rawTier, availableTiers) || rawTier;
+        const loc = [c.city, c.state].filter(Boolean).join(', ');
+        return {
+          value: c.id,
+          label: name,
+          subLabel: [loc || 'No city specified', c.gstin].filter(Boolean).join(' • '),
+          badge: tier
+        };
+      });
+  }, [clients, availableTiers]);
+
   // ============================================================================
-  // DIRECTIVE 2: STRICT DESIGNER FILTERING (ZERO SALES PERSONNEL)
+  // DIRECTIVE 2: DYNAMIC DESIGNER FILTERING FROM ACTIVE FIRESTORE EMPLOYEES
   // ============================================================================
   const { companyPartners, dedicatedDesigners } = useMemo(() => {
-    // 1. Executive Technical Partners
-    const partners: DesignerOption[] = [
-      {
-        employeeId: 'SDM-JS-001',
-        name: 'Jay Shah',
-        email: 'connect@solarithmdesign.com',
-        role: 'Executive Partner & Technical Lead',
-        department: 'Executive Leadership',
-        isPartner: true
-      },
-      {
-        employeeId: 'SDM-DD-002',
-        name: 'Deep Davara',
-        email: 'deepdavara.23@solarithmdesign.com',
-        role: 'Managing Partner & Technical Director',
-        department: 'Executive Leadership',
-        isPartner: true
-      }
-    ];
-
-    // 2. Canonical Dedicated Solar PV Designers
+    const partnersMap = new Map<string, DesignerOption>();
     const designersMap = new Map<string, DesignerOption>();
-    const canonicalDesignersList: DesignerOption[] = [
-      {
-        employeeId: 'SOL-EMP-003',
-        name: 'Kaushil Parmar',
-        email: 'kaushilparmar.04@solarithmdesign.com',
-        role: 'Senior Solar PV Design Engineer',
-        department: 'Engineering',
-        isPartner: false
-      },
-      {
-        employeeId: 'SOL-EMP-004',
-        name: 'Om Sheladiya',
-        email: 'sheladiyaom.08@solarithmdesign.com',
-        role: 'Solar PV Design Engineer',
-        department: 'Engineering',
-        isPartner: false
-      },
-      {
-        employeeId: 'SOL-EMP-005',
-        name: 'Pratham Solanke',
-        email: 'prathamsolanke.05@solarithmdesign.com',
-        role: 'Solar PV Design Engineer',
-        department: 'Engineering',
-        isPartner: false
+
+    (users || []).forEach((u) => {
+      if (!u) return;
+      const status = String(u.status || '').toLowerCase().trim();
+      if (status === 'inactive' || u.active === false) return;
+
+      const email = String(u.email || u.officialWorkEmail || u.workEmail || u.officialEmail || '').toLowerCase().trim();
+      if (!email) return;
+
+      const role = String(u.role || '').toLowerCase();
+      const assignedRole = String(u.assignedRole || '').toLowerCase();
+      const systemRole = String(u.systemRole || '').toLowerCase();
+      const designation = String(u.designation || '').toLowerCase();
+      const dept = String(u.department || u.dept || '').toLowerCase();
+      const displayName = (u.name || u.employeeName || u.displayName || '').trim() || email;
+
+      const isPartner =
+        Boolean(u.isPartner) ||
+        role === 'owner' ||
+        assignedRole === 'owner' ||
+        systemRole === 'owner' ||
+        designation.includes('owner') ||
+        designation.includes('co-founder') ||
+        designation.includes('partner') ||
+        dept.includes('executive');
+
+      if (isPartner) {
+        if (!partnersMap.has(email)) {
+          partnersMap.set(email, {
+            employeeId: u.employeeId || u.empId || u.id || '',
+            name: displayName,
+            email,
+            role: u.designation || u.role || 'Executive Partner',
+            department: u.department || 'Executive Leadership',
+            isPartner: true
+          });
+        }
+        return;
       }
-    ];
 
-    canonicalDesignersList.forEach((d) => {
-      designersMap.set(d.email.toLowerCase().trim(), d);
-    });
-
-    // 3. Strict exclusion set: NEVER allow sales, marketing, estimation, or accounts personnel
-    const EXCLUDED_EMAILS = new Set([
-      'hastisavani.07@solarithmdesign.com',
-      'krinadhami.11@solarithmdesign.com',
-      'krinalbodra.12@solarithmdesign.com'
-    ]);
-
-    // 4. Safely include any other genuine technical design engineers from users/employees
-    users.forEach((u) => {
-      const email = String(u.email || '').toLowerCase().trim();
-      const name = String(u.name || '').toLowerCase().trim();
-      const role = String(u.role || u.designation || '').toLowerCase();
-      const dept = String(u.department || '').toLowerCase();
-
-      if (!email || EXCLUDED_EMAILS.has(email)) return;
-      if (name.includes('hasti') || name.includes('krina') || name.includes('krinal')) return;
-
-      // Exclude non-engineering roles
+      // Exclude purely non-engineering roles
       if (
         dept.includes('sales') ||
         dept.includes('marketing') ||
@@ -413,17 +433,18 @@ export default function AddProjectModal({
         return;
       }
 
-      // Must strictly be in Design / Engineering
-      const isDesign = dept.includes('design') || dept.includes('engineering') || role.includes('designer');
-      const isPartner = name.includes('jay shah') || name.includes('deep davara') || email.includes('connect@') || email.includes('deepdavara');
-
-      if (isPartner) return; // Already in partners array
+      const isDesign =
+        dept.includes('design') ||
+        dept.includes('engineering') ||
+        role.includes('designer') ||
+        designation.includes('designer') ||
+        designation.includes('engineer');
 
       if (isDesign && !designersMap.has(email)) {
         designersMap.set(email, {
-          employeeId: u.employeeId || u.empId || `SOL-EMP-${designersMap.size + 3}`,
-          name: u.name || email.split('@')[0],
-          email: email,
+          employeeId: u.employeeId || u.empId || u.id || '',
+          name: displayName,
+          email,
           role: u.designation || u.role || 'Design Engineer',
           department: u.department || 'Engineering',
           isPartner: false
@@ -432,17 +453,17 @@ export default function AddProjectModal({
     });
 
     return {
-      companyPartners: partners,
+      companyPartners: Array.from(partnersMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
       dedicatedDesigners: Array.from(designersMap.values()).sort((a, b) => a.name.localeCompare(b.name))
     };
   }, [users]);
 
-  // Sales Representatives list
+  // Sales Representatives list (derived strictly from active Firestore users)
   const salesRepresentatives = useMemo(() => {
     const list: { name: string; email: string }[] = [];
     const seen = new Set<string>();
 
-    // Partners can act as sales authorities
+    // Executive Partners can act as sales authorities
     companyPartners.forEach((p) => {
       if (!seen.has(p.email.toLowerCase())) {
         seen.add(p.email.toLowerCase());
@@ -450,26 +471,29 @@ export default function AddProjectModal({
       }
     });
 
-    // Add sales personnel from users
-    users.forEach((u) => {
-      const email = String(u.email || '').toLowerCase().trim();
+    // Active sales personnel from users/employees
+    (users || []).forEach((u) => {
+      if (!u) return;
+      const status = String(u.status || '').toLowerCase().trim();
+      if (status === 'inactive' || u.active === false) return;
+
+      const email = String(u.email || u.officialWorkEmail || u.workEmail || u.officialEmail || '').toLowerCase().trim();
       if (!email || seen.has(email)) return;
-      const dept = String(u.department || '').toLowerCase();
+      const dept = String(u.department || u.dept || '').toLowerCase();
       const role = String(u.role || '').toLowerCase();
+      const desig = String(u.designation || '').toLowerCase();
       if (
         dept.includes('sales') ||
         role.includes('sales') ||
-        dept.includes('business') ||
-        email.includes('hasti') ||
-        email.includes('krina') ||
-        email.includes('krinal')
+        desig.includes('sales') ||
+        dept.includes('business')
       ) {
         seen.add(email);
-        list.push({ name: u.name || email, email: email });
+        list.push({ name: (u.name || u.employeeName || u.displayName || '').trim() || email, email });
       }
     });
 
-    return list;
+    return list.sort((a, b) => a.name.localeCompare(b.name));
   }, [users, companyPartners]);
 
   // ============================================================================
@@ -494,23 +518,55 @@ export default function AddProjectModal({
     }
   }, [availableSubServices, subService]);
 
-  // Reset form on open
+  const wasOpenRef = useRef(false);
+  const latestDefaultsRef = useRef({
+    suggestedNumber,
+    scopeOptions,
+    dedicatedDesigners,
+    companyPartners,
+    availableTiers
+  });
+
   useEffect(() => {
-    if (isOpen) {
-      setProjectNumber(suggestedNumber);
+    latestDefaultsRef.current = {
+      suggestedNumber,
+      scopeOptions,
+      dedicatedDesigners,
+      companyPartners,
+      availableTiers
+    };
+  }, [suggestedNumber, scopeOptions, dedicatedDesigners, companyPartners, availableTiers]);
+
+  // Reset form only when transitioning from closed to open
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const {
+        suggestedNumber: curSuggestedNumber,
+        scopeOptions: curScopeOptions,
+        dedicatedDesigners: curDedicatedDesigners,
+        companyPartners: curCompanyPartners,
+        availableTiers: curTiers
+      } = latestDefaultsRef.current;
+
+      setProjectNumber(curSuggestedNumber);
       setProjectName('');
       setProjectDate(new Date().toISOString().split('T')[0]);
       setStatus('Active');
       setSelectedClientId('');
-      setClientSearchQuery('');
-      setIsClientDropdownOpen(false);
       setClientName('');
-      setPricingCategory('T1');
+      setPricingCategory(curTiers[0] || 'T1');
       setLocation('Gujarat');
 
-      const initialScope = scopeOptions[0]?.value || 'Detailed Engineering';
-      setScopeOfWork(initialScope);
-      const initialScopeConfig = scopeOptions.find((opt) => normalizeKey(opt.value) === normalizeKey(initialScope));
+      const preferredInitialScope =
+        curScopeOptions.find((opt) => normalizeKey(opt.value) === 'detailedengineering')?.value ||
+        curScopeOptions.find((opt) => normalizeKey(opt.value) === 'predesign')?.value ||
+        curScopeOptions[0]?.value ||
+        'Detailed Engineering';
+      setScopeOfWork(preferredInitialScope);
+      const initialScopeConfig = curScopeOptions.find(
+        (opt) => normalizeKey(opt.value) === normalizeKey(preferredInitialScope)
+      );
       const initialSubs = (initialScopeConfig && initialScopeConfig.hasSubServices && initialScopeConfig.subServices.length > 0)
         ? initialScopeConfig.subServices
         : ['Standard'];
@@ -519,8 +575,8 @@ export default function AddProjectModal({
       setPlantCapacity('50');
       setCapacityUnit('KW');
 
-      // Default designer to Kaushil Parmar or first dedicated designer
-      const defaultDesigner = dedicatedDesigners[0] || companyPartners[0];
+      // Default designer to first active dedicated designer or partner
+      const defaultDesigner = curDedicatedDesigners[0] || curCompanyPartners[0];
       if (defaultDesigner) {
         setSelectedDesignerKey(defaultDesigner.email);
         setDesignerName(defaultDesigner.name);
@@ -543,17 +599,33 @@ export default function AddProjectModal({
       setSalesCommExplanation('');
       setSubmitting(false);
       setErrorMsg('');
+    } else if (!isOpen) {
+      wasOpenRef.current = false;
+      setIsManualCostOverride(false);
+      setIsManualDesCommOverride(false);
+      setIsManualSalesCommOverride(false);
     }
-  }, [isOpen, suggestedNumber, scopeOptions, dedicatedDesigners, companyPartners]);
+  }, [isOpen]);
 
   // ============================================================================
   // DIRECTIVE 3: TYPEAHEAD CLIENT SELECTION & AUTO-BINDING
   // ============================================================================
-  const handleSelectClient = (c: any) => {
+  const handleClientSelectChange = (clientId: string) => {
+    if (!clientId) {
+      setSelectedClientId('');
+      setClientName('');
+      return;
+    }
+    const c = clients.find((item) => item.id === clientId);
+    if (!c) return;
+
     setSelectedClientId(c.id);
     const cName = c.companyName || c.name || c.clientName || '';
     setClientName(cName);
-    setPricingCategory(c.pricingCategory || c.tier || 'T1');
+
+    const rawTier = c.pricingCategory || c.tier || 'T1';
+    const canonicalTier = resolveCanonicalCategory(rawTier, availableTiers) || 'T1';
+    setPricingCategory(canonicalTier);
 
     if (c.city || c.state) {
       setLocation([c.city, c.state].filter(Boolean).join(', '));
@@ -565,16 +637,6 @@ export default function AddProjectModal({
       const matchedSales = salesRepresentatives.find((s) => s.email.toLowerCase() === salesEmail.toLowerCase());
       setSalesPersonName(matchedSales?.name || salesEmail.split('@')[0]);
     }
-
-    setIsClientDropdownOpen(false);
-    setClientSearchQuery('');
-  };
-
-  const handleClearClient = () => {
-    setSelectedClientId('');
-    setClientName('');
-    setClientSearchQuery('');
-    setIsClientDropdownOpen(true);
   };
 
   // Designer Selection Handler
@@ -609,14 +671,22 @@ export default function AddProjectModal({
       setCalculatedCost(0);
       if (!isManualCostOverride) setFinalCost(0);
       setPricingExplanation('Enter scope & capacity to calculate');
-      setDesignerCommission(0);
-      setSalesCommission(0);
+      if (!isManualDesCommOverride) setDesignerCommission(0);
+      if (!isManualSalesCommOverride) setSalesCommission(0);
       return;
     }
 
-    const normTier = normalizeKey(pricingCategory);
-    const normScope = normalizeKey(scopeOfWork);
-    const normSub = normalizeSubService(subService);
+    const normTier = normalizeCategoryKey(pricingCategory) || normalizeKey(pricingCategory);
+    const targetScopeKeys = getScopeMatchKeys(scopeOfWork);
+    const normSub = normalizeSubKey(subService);
+    const scopeMatchesTarget = (rawRuleScope: any) => {
+      const ruleKeys = getScopeMatchKeys(rawRuleScope);
+      return ruleKeys.some((rk) => targetScopeKeys.includes(rk));
+    };
+    const tierMatchesTarget = (rawRuleTier: any) => {
+      const rCat = normalizeCategoryKey(rawRuleTier) || normalizeKey(rawRuleTier);
+      return Boolean(rCat && rCat === normTier);
+    };
 
     // 1. PROJECT COST CALCULATION
     let computedCost = 0;
@@ -624,24 +694,26 @@ export default function AddProjectModal({
 
     // Look for exact tier + scope + subService in activePricingRules
     let matchedRule = activePricingRules.find((r: any) => {
-      const rTier = normalizeKey(r.category || r.pricingCategory || r.tier || '');
-      const rScope = normalizeKey(r.scope || r.scopeOfWork || r.scopeName || r.name || '');
-      const rSub = normalizeSubService(r.subService || r.service || 'standard');
-      return rTier === normTier && rScope === normScope && (rSub === normSub || rSub === 'standard');
+      const rSub = normalizeSubKey(r.subService || r.service || 'standard');
+      return (
+        tierMatchesTarget(r.category || r.pricingCategory || r.tier || '') &&
+        scopeMatchesTarget(r.scope || r.scopeOfWork || r.scopeName || r.name || '') &&
+        (rSub === normSub || rSub === 'standard')
+      );
     });
 
     if (!matchedRule) {
       matchedRule = activePricingRules.find((r: any) => {
-        const rTier = normalizeKey(r.category || r.pricingCategory || r.tier || '');
-        const rScope = normalizeKey(r.scope || r.scopeOfWork || r.scopeName || r.name || '');
-        return rTier === normTier && rScope === normScope;
+        return (
+          tierMatchesTarget(r.category || r.pricingCategory || r.tier || '') &&
+          scopeMatchesTarget(r.scope || r.scopeOfWork || r.scopeName || r.name || '')
+        );
       });
     }
 
     if (!matchedRule) {
       matchedRule = activePricingRules.find((r: any) => {
-        const rScope = normalizeKey(r.scope || r.scopeOfWork || r.scopeName || r.name || '');
-        return rScope === normScope;
+        return scopeMatchesTarget(r.scope || r.scopeOfWork || r.scopeName || r.name || '');
       });
     }
 
@@ -685,7 +757,7 @@ export default function AddProjectModal({
     }
 
     // Benchmark Default Rule: 18.6 kWp on T7k Pipe Calculation = ₹93
-    if (computedCost === 0 && normScope.includes('pipe') && normTier.includes('t7k')) {
+    if (computedCost === 0 && targetScopeKeys.some((k) => k.includes('pipe')) && normTier.includes('t7k')) {
       computedCost = 5 * capacityInKw;
       costDesc = `T7k Pipe Calculation Standard: ₹5/kWp (₹${computedCost})`;
     }
@@ -698,40 +770,109 @@ export default function AddProjectModal({
       setFinalCost(computedCost);
     }
 
-    // 2. DESIGNER COMMISSION CALCULATION
-    const currentBaseCost = isManualCostOverride ? finalCost : computedCost;
-    let computedDesComm = 0;
-    let desDesc = '';
+    // Shared commission rule evaluator supporting canonical scope aliases, compound '+' splitting, and Standard / None
+    const evaluateRoleCommission = (
+      targetRole: 'designer' | 'sales',
+      scopeText: string
+    ): { amount: number; desc: string } => {
+      const keys = getScopeMatchKeys(scopeText);
+      const roleRules = activeCommissionRules.filter(
+        (cr: any) => String(cr.role || '').toLowerCase().trim() === targetRole
+      );
+      if (roleRules.length === 0) return { amount: 0, desc: '' };
 
-    const desRule = activeCommissionRules.find((cr: any) => {
-      const rRole = String(cr.role || '').toLowerCase().trim();
-      const rScope = normalizeKey(cr.scope || cr.scopeOfWork || cr.serviceName || '');
-      const rSub = normalizeSubService(cr.subService || 'standard');
-      return rRole === 'designer' && rScope === normScope && (rSub === normSub || rSub === 'standard');
-    }) || activeCommissionRules.find((cr: any) => {
-      const rRole = String(cr.role || '').toLowerCase().trim();
-      const rScope = normalizeKey(cr.scope || cr.scopeOfWork || cr.serviceName || '');
-      return rRole === 'designer' && rScope === normScope;
-    });
+      const matchesKeys = (cr: any) => {
+        const crKeys = getScopeMatchKeys(cr.scope || cr.scopeOfWork || cr.serviceName || '');
+        return crKeys.some((k) => keys.includes(k));
+      };
 
-    if (desRule) {
-      const rows = desRule.capacityRows || desRule.slabs;
-      if (Array.isArray(rows) && rows.length > 0) {
-        const row = findMatchingCapacityRow(rows, capacityInKw);
-        if (row) {
-          const maxCap = isZeroOrPositive(desRule.maxCommission) ? Number(desRule.maxCommission) : 3000;
-          const minFloor = isZeroOrPositive(desRule.basePrice || desRule.minCommission) ? Number(desRule.basePrice || desRule.minCommission) : 0;
-          computedDesComm = calculateSlabCommission(row, capacityInKw, maxCap, minFloor);
-          desDesc = `Commission Rule Slab: ₹${computedDesComm}`;
+      const matched =
+        roleRules.find((cr: any) => {
+          const rSub = normalizeSubKey(cr.subService || 'standard');
+          return matchesKeys(cr) && normSub !== 'standard' && rSub === normSub;
+        }) ||
+        roleRules.find((cr: any) => {
+          const rSub = normalizeSubKey(cr.subService || 'standard');
+          return matchesKeys(cr) && rSub === 'standard';
+        }) ||
+        roleRules.find((cr: any) => matchesKeys(cr));
+
+      const evalRuleDoc = (rule: any, label: string): { amount: number; desc: string } => {
+        const rows = rule.capacityRows || rule.slabs || rule.rows;
+        const maxCap =
+          isZeroOrPositive(rule.maxCommission) && Number(rule.maxCommission) > 0
+            ? Number(rule.maxCommission)
+            : undefined;
+        const minFloor =
+          isZeroOrPositive(rule.basePrice || rule.minCommission) && Number(rule.basePrice || rule.minCommission) > 0
+            ? Number(rule.basePrice || rule.minCommission)
+            : 0;
+
+        if (Array.isArray(rows) && rows.length > 0) {
+          const row = findMatchingCapacityRow(rows, capacityInKw);
+          if (row) {
+            const amt = calculateSlabCommission(row, capacityInKw, maxCap, minFloor);
+            return { amount: Math.round(amt * 100) / 100, desc: `${label} (${rule.scope || scopeText}): ₹${Math.round(amt)}` };
+          }
         }
-      } else {
-        const base = desRule.price ?? desRule.basePrice ?? desRule.amount;
+        const base = rule.ratePerKw ?? rule.pricePerKw ?? rule.price ?? rule.basePrice ?? rule.amount;
         if (isZeroOrPositive(base)) {
-          const maxCap = isZeroOrPositive(desRule.maxCommission) ? Number(desRule.maxCommission) : 3000;
-          computedDesComm = maxCap > 0 ? Math.min(Number(base), maxCap) : Number(base);
-          desDesc = `Fixed Commission Rule: ₹${computedDesComm}`;
+          const priceType = String(rule.priceType || '').toLowerCase();
+          const isPerKw = priceType.includes('kw') || rule.ratePerKw !== undefined || rule.pricePerKw !== undefined;
+          let amt = isPerKw ? Number(base) * capacityInKw : Number(base);
+          if (minFloor > 0 && amt > 0 && amt < minFloor) amt = minFloor;
+          if (maxCap && maxCap > 0) amt = Math.min(amt, maxCap);
+          return { amount: Math.round(amt * 100) / 100, desc: `Fixed ${label}: ₹${Math.round(amt)}` };
+        }
+        return { amount: 0, desc: '' };
+      };
+
+      if (matched) {
+        return evalRuleDoc(matched, targetRole === 'designer' ? 'Commission Rule' : 'Sales Rule');
+      }
+
+      // Compound '+' fallback: sum individual constituent commission rules if defined
+      if (scopeText.includes('+')) {
+        const parts = scopeText.split('+').map((p) => p.trim()).filter(Boolean);
+        let sum = 0;
+        let matchedParts = 0;
+        for (const part of parts) {
+          const partRes = evaluateRoleCommission(targetRole, part);
+          if (partRes.amount > 0) {
+            sum += partRes.amount;
+            matchedParts++;
+          }
+        }
+        if (matchedParts > 0 && sum > 0) {
+          return {
+            amount: Math.round(sum * 100) / 100,
+            desc: `Compound ${targetRole === 'designer' ? 'Designer' : 'Sales'} Rule: ₹${Math.round(sum)}`
+          };
         }
       }
+
+      // CEI / CEIG partial fallback for statutory compound packages
+      if (keys.some((k) => k.includes('cei'))) {
+        const ceiRule = roleRules.find((cr: any) =>
+          getScopeMatchKeys(cr.scope || cr.scopeOfWork || cr.serviceName || '').some((k) => k.includes('cei'))
+        );
+        if (ceiRule) {
+          return evalRuleDoc(ceiRule, targetRole === 'designer' ? 'CEI Designer Rule' : 'CEI Sales Rule');
+        }
+      }
+
+      return { amount: 0, desc: '' };
+    };
+
+    // 2. DESIGNER COMMISSION CALCULATION
+    const currentBaseCost = isManualCostOverride ? finalCost : computedCost;
+    const desResult = evaluateRoleCommission('designer', scopeOfWork);
+    let computedDesComm = desResult.amount;
+    let desDesc = desResult.desc;
+
+    if (computedDesComm === 0 && matchedRule && isZeroOrPositive(matchedRule.designerCommission)) {
+      computedDesComm = Number(matchedRule.designerCommission);
+      desDesc = `Rule Designer Commission: ₹${computedDesComm}`;
     }
 
     // Standard 40% Designer Fallback when no explicit rule matches
@@ -746,38 +887,13 @@ export default function AddProjectModal({
     }
 
     // 3. SALES COMMISSION CALCULATION
-    let computedSalesComm = 0;
-    let salesDesc = '';
+    const salesResult = evaluateRoleCommission('sales', scopeOfWork);
+    let computedSalesComm = salesResult.amount;
+    let salesDesc = salesResult.desc;
 
-    const salesRule = activeCommissionRules.find((cr: any) => {
-      const rRole = String(cr.role || '').toLowerCase().trim();
-      const rScope = normalizeKey(cr.scope || cr.scopeOfWork || cr.serviceName || '');
-      const rSub = normalizeSubService(cr.subService || 'standard');
-      return rRole === 'sales' && rScope === normScope && (rSub === normSub || rSub === 'standard');
-    }) || activeCommissionRules.find((cr: any) => {
-      const rRole = String(cr.role || '').toLowerCase().trim();
-      const rScope = normalizeKey(cr.scope || cr.scopeOfWork || cr.serviceName || '');
-      return rRole === 'sales' && rScope === normScope;
-    });
-
-    if (salesRule) {
-      const rows = salesRule.capacityRows || salesRule.slabs;
-      if (Array.isArray(rows) && rows.length > 0) {
-        const row = findMatchingCapacityRow(rows, capacityInKw);
-        if (row) {
-          const maxCap = isZeroOrPositive(salesRule.maxCommission) ? Number(salesRule.maxCommission) : 3000;
-          const minFloor = isZeroOrPositive(salesRule.basePrice || salesRule.minCommission) ? Number(salesRule.basePrice || salesRule.minCommission) : 0;
-          computedSalesComm = calculateSlabCommission(row, capacityInKw, maxCap, minFloor);
-          salesDesc = `Sales Commission Slab: ₹${computedSalesComm}`;
-        }
-      } else {
-        const base = salesRule.price ?? salesRule.basePrice ?? salesRule.amount;
-        if (isZeroOrPositive(base)) {
-          const maxCap = isZeroOrPositive(salesRule.maxCommission) ? Number(salesRule.maxCommission) : 3000;
-          computedSalesComm = maxCap > 0 ? Math.min(Number(base), maxCap) : Number(base);
-          salesDesc = `Fixed Sales Rule: ₹${computedSalesComm}`;
-        }
-      }
+    if (computedSalesComm === 0 && matchedRule && isZeroOrPositive(matchedRule.salesCommission)) {
+      computedSalesComm = Number(matchedRule.salesCommission);
+      salesDesc = `Rule Sales Commission: ₹${computedSalesComm}`;
     }
 
     setSalesCommExplanation(salesDesc || 'No sales commission for scope');
@@ -793,7 +909,8 @@ export default function AddProjectModal({
     activeCommissionRules,
     isManualCostOverride,
     isManualDesCommOverride,
-    isManualSalesCommOverride
+    isManualSalesCommOverride,
+    finalCost
   ]);
 
   // Form Submission
@@ -822,20 +939,35 @@ export default function AddProjectModal({
       return;
     }
 
+    if (!auth.currentUser) {
+      setErrorMsg('Authentication session is inactive. Please refresh or sign in again before saving.');
+      return;
+    }
+
     setSubmitting(true);
 
     try {
-      const finalCostVal = safeNumber(finalCost, 0);
-      const calculatedCostVal = safeNumber(calculatedCost, 0);
-      const designerCommVal = safeNumber(designerCommission, 0);
-      const salesCommVal = safeNumber(salesCommission, 0);
-      const totalCommVal = designerCommVal + salesCommVal;
+      const finiteNum = (v: any) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+      };
+
+      const safeCap = finiteNum(numCap);
+      const finalCostVal = finiteNum(safeNumber(finalCost, 0));
+      const calculatedCostVal = finiteNum(safeNumber(calculatedCost, 0));
+      const designerCommVal = finiteNum(safeNumber(designerCommission, 0));
+      const salesCommVal = finiteNum(safeNumber(salesCommission, 0));
+      const totalCommVal = finiteNum(designerCommVal + salesCommVal);
+      const remainingBal = finiteNum(finalCostVal - totalCommVal);
 
       const pNumber = projectNumber.trim() || suggestedNumber;
       const finalDate = projectDate || new Date().toISOString().split('T')[0];
+      const nowIso = new Date().toISOString();
+      const canonicalTier = resolveCanonicalCategory(pricingCategory || 'T1', availableTiers) || 'T1';
+      const createdByEmail = auth.currentUser?.email || currentUser?.email || 'owner';
 
-      // Assemble Canonical Project Document Payload
-      const newProjectPayload: Record<string, any> = {
+      // Assemble Canonical Project Document Payload (zero undefined / NaN)
+      const rawProjectPayload: Record<string, any> = {
         projectNumber: pNumber,
         srNo: pNumber,
         srNumber: pNumber,
@@ -846,20 +978,21 @@ export default function AddProjectModal({
         clientName: clientName.trim(),
         client: clientName.trim(),
         clientId: selectedClientId || '',
-        pricingCategory: pricingCategory || 'T1',
-        tier: pricingCategory || 'T1',
+        pricingCategory: canonicalTier,
+        tier: canonicalTier,
         scopeOfWork: scopeOfWork,
         scope: scopeOfWork,
         subService: subService || 'Standard',
-        plantCapacity: numCap,
-        systemCapacity: numCap,
-        capacity: numCap,
+        plantCapacity: safeCap,
+        systemCapacity: safeCap,
+        capacity: safeCap,
         capacityUnit: capacityUnit,
         location: location.trim() || 'Gujarat',
         projectDate: finalDate,
         date: finalDate,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        createdBy: createdByEmail,
         status: status || 'Active',
         paymentStatus: 'pending',
 
@@ -868,7 +1001,7 @@ export default function AddProjectModal({
         designerName: designerName || '',
         designerEmail: designerEmail || '',
         designerId: designerId || '',
-        isPartnerDesigner: isPartnerDesigner,
+        isPartnerDesigner: Boolean(isPartnerDesigner),
 
         // Sales Assignment
         salesPersonEmail: salesPersonEmail || '',
@@ -882,9 +1015,9 @@ export default function AddProjectModal({
         amount: finalCostVal,
         totalCost: finalCostVal,
         price: finalCostVal,
-        isCostLocked: isManualCostOverride,
-        isManualCostOverride: isManualCostOverride,
-        costOverride: isManualCostOverride,
+        isCostLocked: Boolean(isManualCostOverride),
+        isManualCostOverride: Boolean(isManualCostOverride),
+        costOverride: Boolean(isManualCostOverride),
 
         // Commissions
         designerCommission: designerCommVal,
@@ -893,23 +1026,25 @@ export default function AddProjectModal({
         commission: salesCommVal,
         totalCommission: totalCommVal,
         totalCommissionExpense: totalCommVal,
-        isCommissionLocked: isManualDesCommOverride || isManualSalesCommOverride,
+        isCommissionLocked: Boolean(isManualDesCommOverride || isManualSalesCommOverride),
 
         financials: {
           costOfProject: finalCostVal,
           designerCommission: designerCommVal,
           salesCommission: salesCommVal,
           totalCommissionExpense: totalCommVal,
-          remainingBalance: finalCostVal - totalCommVal
+          remainingBalance: remainingBal
         }
       };
 
-      // Write directly to Firestore /projects
-      const docRef = await addDoc(collection(db, COLLECTIONS.PROJECTS), newProjectPayload);
+      const sanitizedPayload = sanitizeFirestorePayload(rawProjectPayload);
+
+      // Write directly to Firestore /projects and await confirmation
+      const docRef = await addDoc(collection(db, COLLECTIONS.PROJECTS), sanitizedPayload);
 
       const createdProjectWithId = {
         id: docRef.id,
-        ...newProjectPayload
+        ...sanitizedPayload
       };
 
       if (onProjectCreated) {
@@ -928,20 +1063,20 @@ export default function AddProjectModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
-      <div 
-        className="relative w-full max-w-4xl bg-white dark:bg-[#1A1A1A] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl overflow-hidden my-8"
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm">
+      <div
+        className="relative w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden bg-white dark:bg-[#1A1A1A] border border-gray-200 dark:border-[#333333] rounded-2xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-5 bg-gradient-to-r from-gray-50 via-white to-gray-50 dark:from-[#222222] dark:via-[#1E1E1E] dark:to-[#222222] border-b border-gray-200 dark:border-[#333333] flex items-center justify-between">
+        <div className="shrink-0 px-5 py-3.5 bg-gradient-to-r from-gray-50 via-white to-gray-50 dark:from-[#222222] dark:via-[#1E1E1E] dark:to-[#222222] border-b border-gray-200 dark:border-[#333333] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 shadow-sm">
+            <div className="p-2 rounded-xl bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 shadow-sm">
               <FolderPlus className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">Create New Project</h2>
+                <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">Create New Project</h2>
                 <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-md bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30">
                   Admin Console
                 </span>
@@ -952,565 +1087,513 @@ export default function AddProjectModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-neutral-800 transition-colors"
+            className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-neutral-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Error Alert */}
-        {errorMsg && (
-          <div className="mx-6 mt-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-center gap-2.5 text-xs text-rose-700 dark:text-rose-400">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
-          {/* SECTION 1: Identification & General Info */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            {/* Project Number */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                <span>Project Number</span>
-                <span className="text-gray-400 font-normal text-[11px]">(Auto)</span>
-              </label>
-              <input
-                type="text"
-                value={projectNumber}
-                onChange={(e) => setProjectNumber(e.target.value)}
-                placeholder="e.g. SOL-2026-001"
-                className="w-full text-xs font-mono py-2 px-3 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
-              />
-            </div>
-
-            {/* Project Name / Title */}
-            <div className="space-y-1.5 md:col-span-2">
-              <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1">
-                <span>Project Name / Site</span>
-                <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="e.g. 18.6 kWp Pipe Calculation - Tirupati Sunmart"
-                className="w-full text-xs py-2 px-3 bg-white dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
-              />
-            </div>
-
-            {/* Project Date */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Project Date</span>
-              </label>
-              <input
-                type="date"
-                value={projectDate}
-                onChange={(e) => setProjectDate(e.target.value)}
-                className="w-full text-xs py-2 px-3 bg-white dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
-              />
-            </div>
-          </div>
-
-          {/* SECTION 2: Client & Commercial Tier (DIRECTIVE 3: Searchable Combobox) */}
-          <div className="p-4 rounded-xl bg-gray-50/70 dark:bg-[#141414] border border-gray-200 dark:border-neutral-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#D4AF37]" />
-                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
-                  Client & Commercial Model
-                </h3>
+        {/* Form Wrapper */}
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Scrollable Form Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+            {/* Error Alert */}
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-center gap-2.5 text-xs text-rose-700 dark:text-rose-400">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
               </div>
-              {pricingCategory && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
-                  Tier: {pricingCategory}
-                </span>
-              )}
+            )}
+
+            {/* SECTION 1: Identification & General Info */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              {/* Project Number */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                  <span>Project Number</span>
+                  <span className="text-gray-400 font-normal text-[11px]">(Auto)</span>
+                </label>
+                <input
+                  type="text"
+                  value={projectNumber}
+                  onChange={(e) => setProjectNumber(e.target.value)}
+                  placeholder="e.g. SOL-2026-001"
+                  className="w-full text-xs font-mono py-1.5 px-3 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
+                />
+              </div>
+
+              {/* Project Name / Title */}
+              <div className="space-y-1 md:col-span-2">
+                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1">
+                  <span>Project Name / Site</span>
+                  <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder="e.g. 18.6 kWp Pipe Calculation - Tirupati Sunmart"
+                  className="w-full text-xs py-1.5 px-3 bg-white dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
+                />
+              </div>
+
+              {/* Project Date */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Project Date</span>
+                </label>
+                <input
+                  type="date"
+                  value={projectDate}
+                  onChange={(e) => setProjectDate(e.target.value)}
+                  className="w-full text-xs py-1.5 px-3 bg-white dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
+                />
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {/* Client Combobox / Typeahead */}
-              <div className="space-y-1.5 md:col-span-1" ref={clientComboboxRef}>
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <span>Client</span>
-                    <span className="text-rose-500">*</span>
+            {/* SECTION 2: Client & Commercial Tier (DIRECTIVE 3: Searchable Combobox) */}
+            <div className="p-3.5 rounded-xl bg-gray-50/70 dark:bg-[#141414] border border-gray-200 dark:border-neutral-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#D4AF37]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
+                    Client & Commercial Model
+                  </h3>
+                </div>
+                {pricingCategory && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
+                    Tier: {pricingCategory}
                   </span>
-                  {selectedClient && (
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
-                      <Check className="w-3 h-3" /> Selected
-                    </span>
-                  )}
-                </label>
-
-                {selectedClient ? (
-                  // Selected Client Pill Card
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-amber-500/10 border border-[#D4AF37]/40 text-xs min-h-[38px]">
-                    <div className="truncate pr-2">
-                      <div className="font-bold text-gray-900 dark:text-white truncate">
-                        {clientName}
-                      </div>
-                      <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
-                        {location || 'Gujarat'} • Tier: {pricingCategory}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleClearClient}
-                      className="px-2 py-1 rounded-lg text-[10px] font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-neutral-700 flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-                      title="Clear Selection and search another client"
-                    >
-                      <X className="w-3 h-3 text-gray-500" />
-                      <span>Change</span>
-                    </button>
-                  </div>
-                ) : (
-                  // Search Input with Typeahead Dropdown
-                  <div className="relative">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-3 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={clientSearchQuery}
-                        onChange={(e) => {
-                          setClientSearchQuery(e.target.value);
-                          setIsClientDropdownOpen(true);
-                        }}
-                        onFocus={() => setIsClientDropdownOpen(true)}
-                        placeholder="Search client (e.g. Som, Kot)..."
-                        className="w-full text-xs py-2 pl-8 pr-7 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] text-gray-900 dark:text-gray-100"
-                      />
-                      {clientSearchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setClientSearchQuery('')}
-                          className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {isClientDropdownOpen && (
-                      <div className="absolute left-0 right-0 top-full mt-1.5 z-40 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-[#1E1E1E] border border-gray-200 dark:border-neutral-700 shadow-2xl p-1.5 space-y-1">
-                        {filteredClients.length === 0 ? (
-                          <div className="p-3 text-center text-xs text-gray-400">
-                            No matching clients found
-                          </div>
-                        ) : (
-                          filteredClients.map((c) => {
-                            const name = c.companyName || c.name || c.clientName || 'Unnamed';
-                            const tier = c.pricingCategory || c.tier || 'T1';
-                            const loc = [c.city, c.state].filter(Boolean).join(', ');
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => handleSelectClient(c)}
-                                className="w-full text-left p-2 rounded-lg hover:bg-[#D4AF37]/10 dark:hover:bg-[#D4AF37]/15 flex items-center justify-between gap-2 transition-colors cursor-pointer group"
-                              >
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-gray-900 dark:text-white group-hover:text-[#D4AF37] truncate">
-                                    {name}
-                                  </div>
-                                  <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                                    {loc || 'No city specified'}
-                                    {c.gstin ? ` • ${c.gstin}` : ''}
-                                  </div>
-                                </div>
-                                <span className="shrink-0 px-2 py-0.5 rounded text-[10px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30">
-                                  {tier}
-                                </span>
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
                 )}
               </div>
 
-              {/* Client Name (Editable / Canonical) */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                  Client Name (Canonical)
-                </label>
-                <input
-                  type="text"
-                  value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  placeholder="Auto-populated or custom"
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
-                />
-              </div>
-
-              {/* Pricing Category / Tier */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span>Pricing Category / Tier</span>
-                  <span className="text-[10px] text-gray-400">Controls Rate Engine</span>
-                </label>
-                <select
-                  value={pricingCategory}
-                  onChange={(e) => setPricingCategory(e.target.value)}
-                  className="w-full text-xs font-bold py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                >
-                  {CANONICAL_PRICING_TIERS.map((tier) => (
-                    <option key={tier} value={tier}>
-                      {tier} {tier === 'T7k' ? '(Special Scale - ₹5/kW Pipe)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-              {/* Location */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                  <span>Site Location / State</span>
-                </label>
-                <input
-                  type="text"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="e.g. Surat, Gujarat"
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
-                />
-              </div>
-
-              {/* Sales Representative */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Assigned Sales Representative</span>
-                </label>
-                <select
-                  value={salesPersonEmail}
-                  onChange={(e) => {
-                    setSalesPersonEmail(e.target.value);
-                    const s = salesRepresentatives.find((rep) => rep.email === e.target.value);
-                    setSalesPersonName(s?.name || e.target.value.split('@')[0]);
-                  }}
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                >
-                  <option value="">-- Unassigned / House Lead --</option>
-                  {salesRepresentatives.map((s) => (
-                    <option key={s.email} value={s.email}>
-                      {s.name} ({s.email})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* SECTION 3: Engineering Scope & Plant Capacity (DIRECTIVE 1: Dynamic Scope & Sub-Service) */}
-          <div className="p-4 rounded-xl bg-gray-50/70 dark:bg-[#141414] border border-gray-200 dark:border-neutral-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-[#D4AF37]" />
-                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
-                  Engineering Scope & Plant Capacity
-                </h3>
-              </div>
-              <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                Universe SSOT (/scopes)
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {/* Dynamic Scope Selection from /scopes */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span>Scope of Work</span>
-                  <span className="text-[10px] text-gray-400">
-                    {scopeOptions.length} Scopes Active
-                  </span>
-                </label>
-                <select
-                  value={scopeOfWork}
-                  onChange={(e) => setScopeOfWork(e.target.value)}
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                >
-                  {scopeOptions.map((sc) => (
-                    <option key={sc.id} value={sc.value}>
-                      {sc.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Cascading Sub-Service Dropdown */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span>Sub-Service / Structure</span>
-                  {availableSubServices.length > 1 ? (
-                    <span className="text-[10px] text-[#D4AF37] font-semibold">
-                      {availableSubServices.length} Options
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Client Searchable Select */}
+                <div className="space-y-1 md:col-span-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <span>Client</span>
+                      <span className="text-rose-500">*</span>
                     </span>
-                  ) : (
-                    <span className="text-[10px] text-gray-400">Standard</span>
-                  )}
-                </label>
-                <select
-                  value={subService}
-                  onChange={(e) => setSubService(e.target.value)}
-                  disabled={availableSubServices.length <= 1}
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed"
-                >
-                  {availableSubServices.map((sub) => (
-                    <option key={sub} value={sub}>
-                      {sub}
-                    </option>
-                  ))}
-                </select>
+                    {selectedClient && (
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-0.5">
+                        <Check className="w-3 h-3" /> Selected
+                      </span>
+                    )}
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={selectedClientId}
+                    onChange={handleClientSelectChange}
+                    options={clientSelectOptions}
+                    placeholder="Select or search client..."
+                    searchPlaceholder="Search client (name, city, GSTIN, tier)..."
+                    clearable
+                    emptyText="No matching clients found"
+                  />
+                </div>
+
+                {/* Client Name (Editable / Canonical) */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    Client Name (Canonical)
+                  </label>
+                  <input
+                    type="text"
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    placeholder="Auto-populated or custom"
+                    className="w-full text-xs py-1.5 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                  />
+                </div>
+
+                {/* Pricing Category / Tier */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span>Pricing Category / Tier</span>
+                    <span className="text-[10px] text-gray-400">Rate Engine</span>
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={pricingCategory}
+                    onChange={setPricingCategory}
+                    placeholder="Select pricing tier..."
+                    searchPlaceholder="Search pricing tier..."
+                    options={availableTiers.map((tier) => ({
+                      value: tier,
+                      label: tier,
+                      subLabel: tier === 'T7k' ? 'Special Scale - ₹5/kW Pipe' : undefined
+                    }))}
+                    triggerClassName="font-bold"
+                  />
+                </div>
               </div>
 
-              {/* Plant Capacity & Unit */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span>Plant Capacity</span>
-                  <span className="text-[10px] text-gray-400">Total System Size</span>
-                </label>
-                <div className="flex gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Location */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                    <span>Site Location / State</span>
+                  </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.1"
-                    value={plantCapacity}
-                    onChange={(e) => setPlantCapacity(e.target.value)}
-                    placeholder="e.g. 18.6"
-                    className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                    type="text"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    placeholder="e.g. Surat, Gujarat"
+                    className="w-full text-xs py-1.5 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
                   />
-                  <select
-                    value={capacityUnit}
-                    onChange={(e) => setCapacityUnit(e.target.value as 'KW' | 'MW')}
-                    className="w-20 text-xs font-bold py-2 px-2 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                  >
-                    <option value="KW">kWp</option>
-                    <option value="MW">MWp</option>
-                  </select>
+                </div>
+
+                {/* Sales Representative */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span>Assigned Sales Representative</span>
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={salesPersonEmail}
+                    onChange={(emailVal) => {
+                      setSalesPersonEmail(emailVal);
+                      if (!emailVal) {
+                        setSalesPersonName('');
+                        return;
+                      }
+                      const s = salesRepresentatives.find((rep) => rep.email === emailVal);
+                      setSalesPersonName(s?.name || emailVal.split('@')[0]);
+                    }}
+                    allOptionLabel="-- Unassigned / House Lead --"
+                    placeholder="Select sales representative..."
+                    searchPlaceholder="Search sales representative..."
+                    clearable
+                    options={salesRepresentatives.map((s) => ({
+                      value: s.email,
+                      label: s.name,
+                      subLabel: s.email
+                    }))}
+                  />
                 </div>
               </div>
             </div>
 
-            {/* Status & Strict Designer Selection (DIRECTIVE 2) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                  Initial Status
-                </label>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value)}
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                >
-                  <option value="Active">Active</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Approved">Approved</option>
-                  <option value="In Revision">In Revision</option>
-                  <option value="Completed">Completed</option>
-                </select>
+            {/* SECTION 3: Engineering Scope & Plant Capacity (DIRECTIVE 1: Dynamic Scope & Sub-Service) */}
+            <div className="p-3.5 rounded-xl bg-gray-50/70 dark:bg-[#141414] border border-gray-200 dark:border-neutral-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#D4AF37]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-200">
+                    Engineering Scope & Plant Capacity
+                  </h3>
+                </div>
+                <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                  Universe SSOT (/scopes)
+                </span>
               </div>
 
-              {/* Strict Two-Group Designer Dropdown */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>Assign Designer</span>
-                  </span>
-                  {isPartnerDesigner ? (
-                    <span className="text-[10px] text-amber-500 font-bold">Executive Technical Lead</span>
-                  ) : (
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">Dedicated Engineer</span>
-                  )}
-                </label>
-                <select
-                  value={selectedDesignerKey}
-                  onChange={(e) => handleDesignerChange(e.target.value)}
-                  className="w-full text-xs py-2 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100 cursor-pointer"
-                >
-                  <option value="">-- Choose Technical Designer --</option>
-                  <optgroup label="Company Partners (Executive & Technical Leads)">
-                    {companyPartners.map((d) => (
-                      <option key={d.email} value={d.email}>
-                        ★ {d.name} ({d.employeeId} - {d.role})
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Dedicated Solar PV Designers">
-                    {dedicatedDesigners.map((d) => (
-                      <option key={d.email} value={d.email}>
-                        {d.name} ({d.employeeId} - {d.role})
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Dynamic Scope Selection from /scopes */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span>Scope of Work</span>
+                    <span className="text-[10px] text-gray-400">
+                      {scopeOptions.length} Scopes Active
+                    </span>
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={scopeOfWork}
+                    onChange={setScopeOfWork}
+                    placeholder="Select scope of work..."
+                    searchPlaceholder="Search scopes of work..."
+                    options={scopeOptions.map((sc) => ({
+                      value: sc.value,
+                      label: sc.label,
+                      badge: sc.hasSubServices ? `${sc.subServices.length} sub` : undefined
+                    }))}
+                  />
+                </div>
+
+                {/* Cascading Sub-Service Dropdown */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span>Sub-Service / Structure</span>
+                    {availableSubServices.length > 1 ? (
+                      <span className="text-[10px] text-[#D4AF37] font-semibold">
+                        {availableSubServices.length} Options
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-gray-400">Standard</span>
+                    )}
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={subService}
+                    onChange={setSubService}
+                    disabled={availableSubServices.length <= 1}
+                    placeholder="Select sub-service..."
+                    searchPlaceholder="Search sub-services..."
+                    options={availableSubServices.map((sub) => ({
+                      value: sub,
+                      label: sub
+                    }))}
+                  />
+                </div>
+
+                {/* Plant Capacity & Unit */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span>Plant Capacity</span>
+                    <span className="text-[10px] text-gray-400">Total Size</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.1"
+                      value={plantCapacity}
+                      onChange={(e) => setPlantCapacity(e.target.value)}
+                      placeholder="e.g. 18.6"
+                      className="w-full text-xs py-1.5 px-3 bg-white dark:bg-[#1E1E1E] border border-gray-300 dark:border-neutral-700 rounded-xl focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                    />
+                    <div className="w-24 shrink-0">
+                      <SearchableSelect
+                        compact
+                        value={capacityUnit}
+                        onChange={(val) => setCapacityUnit(val as 'KW' | 'MW')}
+                        searchPlaceholder="Unit..."
+                        options={[
+                          { value: 'KW', label: 'kWp' },
+                          { value: 'MW', label: 'MWp' }
+                        ]}
+                        triggerClassName="font-bold"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Status & Strict Designer Selection (DIRECTIVE 2) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    Initial Status
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={status}
+                    onChange={setStatus}
+                    placeholder="Select status..."
+                    searchPlaceholder="Filter status..."
+                    options={[
+                      { value: 'Active', label: 'Active' },
+                      { value: 'In Progress', label: 'In Progress' },
+                      { value: 'Approved', label: 'Approved' },
+                      { value: 'In Revision', label: 'In Revision' },
+                      { value: 'Completed', label: 'Completed' }
+                    ]}
+                  />
+                </div>
+
+                {/* Strict Two-Group Designer Dropdown */}
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Assign Designer</span>
+                    </span>
+                    {isPartnerDesigner ? (
+                      <span className="text-[10px] text-amber-500 font-bold">Executive Technical Lead</span>
+                    ) : (
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">Dedicated Engineer</span>
+                    )}
+                  </label>
+                  <SearchableSelect
+                    compact
+                    value={selectedDesignerKey}
+                    onChange={handleDesignerChange}
+                    allOptionLabel="-- Choose Technical Designer --"
+                    placeholder="Select designer..."
+                    searchPlaceholder="Search designer by name, ID, role..."
+                    clearable
+                    options={[
+                      ...companyPartners.map((d) => ({
+                        value: d.email,
+                        label: d.name,
+                        subLabel: `${d.employeeId} - ${d.role}`,
+                        badge: 'Partner',
+                        group: 'Company Partners (Executive & Technical Leads)'
+                      })),
+                      ...dedicatedDesigners.map((d) => ({
+                        value: d.email,
+                        label: d.name,
+                        subLabel: `${d.employeeId} - ${d.role}`,
+                        badge: 'Engineer',
+                        group: 'Dedicated Solar PV Designers'
+                      }))
+                    ]}
+                  />
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* SECTION 4: Live Price Engine & Commissions */}
-          <div className="p-5 rounded-2xl bg-gradient-to-br from-amber-500/5 via-amber-500/10 to-transparent dark:from-[#D4AF37]/5 dark:via-[#D4AF37]/10 dark:to-transparent border border-[#D4AF37]/30 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
-                  Price Engine & Commission Calculations
-                </h3>
+            {/* SECTION 4: Live Price Engine & Commissions */}
+            <div className="p-3.5 rounded-xl bg-gradient-to-br from-amber-500/5 via-amber-500/10 to-transparent dark:from-[#D4AF37]/5 dark:via-[#D4AF37]/10 dark:to-transparent border border-[#D4AF37]/30 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#D4AF37]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 dark:text-white">
+                    Price Engine & Commission Calculations
+                  </h3>
+                </div>
+                <span className="text-[11px] font-mono text-[#D4AF37] bg-[#D4AF37]/15 px-2.5 py-0.5 rounded-full border border-[#D4AF37]/30">
+                  {pricingExplanation}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-[#D4AF37] bg-[#D4AF37]/15 px-2.5 py-0.5 rounded-full border border-[#D4AF37]/30">
-                {pricingExplanation}
-              </span>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-              {/* Project Final Cost */}
-              <div className="p-3.5 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                    Project Cost (Client Billing)
-                  </span>
-                  {isManualCostOverride && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsManualCostOverride(false);
-                        setFinalCost(calculatedCost);
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Project Final Cost */}
+                <div className="p-3 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Project Cost (Billing)
+                    </span>
+                    {isManualCostOverride && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsManualCostOverride(false);
+                          setFinalCost(calculatedCost);
+                        }}
+                        className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3 top-2 text-xs text-gray-400 font-bold">₹</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={finalCost}
+                      onChange={(e) => {
+                        setIsManualCostOverride(true);
+                        setFinalCost(parseFloat(e.target.value) || 0);
                       }}
-                      className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Reset
-                    </button>
-                  )}
+                      className="w-full text-sm font-bold pl-7 pr-3 py-1.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                    <span>Engine Calculated:</span>
+                    <span className="font-mono font-bold text-gray-800 dark:text-gray-200">
+                      ₹{calculatedCost.toLocaleString('en-IN')}
+                    </span>
+                  </div>
                 </div>
-                <div className="relative">
-                  <span className="absolute left-3 top-2.5 text-xs text-gray-400 font-bold">₹</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={finalCost}
-                    onChange={(e) => {
-                      setIsManualCostOverride(true);
-                      setFinalCost(parseFloat(e.target.value) || 0);
-                    }}
-                    className="w-full text-sm font-bold pl-7 pr-3 py-2 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
-                  />
+
+                {/* Designer Commission */}
+                <div className="p-3 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Designer Commission
+                    </span>
+                    {isManualDesCommOverride && (
+                      <button
+                        type="button"
+                        onClick={() => setIsManualDesCommOverride(false)}
+                        className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3 top-2 text-xs text-gray-400 font-bold">₹</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={designerCommission}
+                      onChange={(e) => {
+                        setIsManualDesCommOverride(true);
+                        setDesignerCommission(parseFloat(e.target.value) || 0);
+                      }}
+                      className="w-full text-sm font-bold pl-7 pr-3 py-1.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                    />
+                  </div>
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                    {desCommExplanation}
+                  </div>
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                  <span>Engine Calculated:</span>
-                  <span className="font-mono font-bold text-gray-800 dark:text-gray-200">
-                    ₹{calculatedCost.toLocaleString('en-IN')}
-                  </span>
+
+                {/* Sales Commission */}
+                <div className="p-3 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Sales Commission
+                    </span>
+                    {isManualSalesCommOverride && (
+                      <button
+                        type="button"
+                        onClick={() => setIsManualSalesCommOverride(false)}
+                        className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3 top-2 text-xs text-gray-400 font-bold">₹</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={salesCommission}
+                      onChange={(e) => {
+                        setIsManualSalesCommOverride(true);
+                        setSalesCommission(parseFloat(e.target.value) || 0);
+                      }}
+                      className="w-full text-sm font-bold pl-7 pr-3 py-1.5 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
+                    />
+                  </div>
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                    {salesCommExplanation}
+                  </div>
                 </div>
               </div>
 
-              {/* Designer Commission */}
-              <div className="p-3.5 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                    Designer Commission
-                  </span>
-                  {isManualDesCommOverride && (
-                    <button
-                      type="button"
-                      onClick={() => setIsManualDesCommOverride(false)}
-                      className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Reset
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <span className="absolute left-3 top-2.5 text-xs text-gray-400 font-bold">₹</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={designerCommission}
-                    onChange={(e) => {
-                      setIsManualDesCommOverride(true);
-                      setDesignerCommission(parseFloat(e.target.value) || 0);
-                    }}
-                    className="w-full text-sm font-bold pl-7 pr-3 py-2 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
-                  />
-                </div>
-                <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
-                  {desCommExplanation}
-                </div>
+              {/* Bottom Net Margin Summary */}
+              <div className="px-3 py-2 rounded-xl bg-white/70 dark:bg-[#121212]/70 border border-gray-200 dark:border-neutral-800 flex items-center justify-between text-xs">
+                <span className="text-gray-600 dark:text-gray-400">
+                  Net Company Retained:
+                </span>
+                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
+                  ₹{Math.max(0, finalCost - (designerCommission + salesCommission)).toLocaleString('en-IN')}
+                </span>
               </div>
-
-              {/* Sales Commission */}
-              <div className="p-3.5 rounded-xl bg-white dark:bg-[#181818] border border-gray-200 dark:border-neutral-700 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                    Sales Commission
-                  </span>
-                  {isManualSalesCommOverride && (
-                    <button
-                      type="button"
-                      onClick={() => setIsManualSalesCommOverride(false)}
-                      className="text-[10px] text-[#D4AF37] flex items-center gap-1 hover:underline"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Reset
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <span className="absolute left-3 top-2.5 text-xs text-gray-400 font-bold">₹</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={salesCommission}
-                    onChange={(e) => {
-                      setIsManualSalesCommOverride(true);
-                      setSalesCommission(parseFloat(e.target.value) || 0);
-                    }}
-                    className="w-full text-sm font-bold pl-7 pr-3 py-2 bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-[#D4AF37] text-gray-900 dark:text-gray-100"
-                  />
-                </div>
-                <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
-                  {salesCommExplanation}
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Net Margin Summary */}
-            <div className="p-3 rounded-xl bg-white/70 dark:bg-[#121212]/70 border border-gray-200 dark:border-neutral-800 flex items-center justify-between text-xs">
-              <span className="text-gray-600 dark:text-gray-400">
-                Net Company Retained:
-              </span>
-              <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
-                ₹{Math.max(0, finalCost - (designerCommission + salesCommission)).toLocaleString('en-IN')}
-              </span>
             </div>
           </div>
 
-          {/* Action Footer (DIRECTIVE 4: Single Clean Plus Icon) */}
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-gray-200 dark:border-[#333333]">
+          {/* Action Footer (Pinned at bottom) */}
+          <div className="shrink-0 px-5 py-3 border-t border-gray-200 dark:border-[#333333] bg-gray-50/80 dark:bg-[#141414] flex items-center justify-end gap-3">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-gray-300 dark:border-neutral-700 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-gray-300 dark:border-neutral-700 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-6 py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#c49f2c] text-black font-bold text-xs flex items-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#c49f2c] text-black font-bold text-xs flex items-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50"
             >
               {submitting ? (
                 <>

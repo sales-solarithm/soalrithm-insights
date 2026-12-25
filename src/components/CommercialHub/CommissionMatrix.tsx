@@ -9,25 +9,36 @@ import {
   serverTimestamp 
 } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
-import { COLLECTIONS, CapacityRow, ScopeDocument } from '@/src/config/schema';
-import { sanitizeFirestorePayload, isZeroOrPositive } from '@/src/lib/firestoreSanitizer';
 import { 
-  Users, 
+  COLLECTIONS, 
+  CapacityRow, 
+  ScopeDocument,
+  ImportInspectionReport,
+  ImportSlabDiff
+} from '@/src/config/schema';
+import { sanitizeFirestorePayload, isZeroOrPositive } from '@/src/lib/firestoreSanitizer';
+import {
+  parsePricingOrCommissionWorkbook,
+  commitChunkedFirestoreWrites,
+  BatchWriteOperation,
+  ParsedSlabRecord
+} from '@/src/lib/excelParser';
+import ImportInspectionModal from './ImportInspectionModal';
+import SearchableSelect from '@/src/components/SearchableSelect';
+import { 
   Save, 
   Download, 
   Upload, 
   Trash2, 
   RotateCcw, 
-  ShieldCheck, 
   CheckCircle2, 
   AlertCircle, 
   Plus,
   Zap,
-  Award,
-  DollarSign
+  Award
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { FALLBACK_SCOPES } from './ClientPricingMatrix';
+import { FALLBACK_SCOPES, STANDARD_CATEGORIES } from './ClientPricingMatrix';
 
 // Default 12 slabs for Designer and Sales commissions
 export const DEFAULT_DESIGNER_COMMISSION_SLABS: CapacityRow[] = [
@@ -69,8 +80,16 @@ export function CommissionMatrix() {
   const [slabs, setSlabs] = useState<CapacityRow[]>(DEFAULT_DESIGNER_COMMISSION_SLABS);
 
   const [allCommissionRules, setAllCommissionRules] = useState<any[]>([]);
+  const [isLoadingRules, setIsLoadingRules] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  // Import inspection modal state
+  const [isInspectionModalOpen, setIsInspectionModalOpen] = useState(false);
+  const [inspectionReport, setInspectionReport] = useState<ImportInspectionReport | null>(null);
+  const [pendingImportRows, setPendingImportRows] = useState<ParsedSlabRecord[]>([]);
+  const [detectedScopeSubs, setDetectedScopeSubs] = useState<Map<string, Set<string>>>(new Map());
+  const [isCommitting, setIsCommitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -80,34 +99,48 @@ export function CommissionMatrix() {
 
   // 1. Listen to Scopes
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, COLLECTIONS.SCOPES), (snap) => {
-      if (!snap.empty) {
-        const loaded: ScopeDocument[] = snap.docs.map((d) => ({
-          id: d.id,
-          name: d.data().name || d.id,
-          hasSubServices: Boolean(d.data().hasSubServices),
-          subServices: Array.isArray(d.data().subServices) ? d.data().subServices : [],
-          createdAt: d.data().createdAt
-        }));
-        setScopes(loaded);
-        if (!loaded.some((s) => s.name.toUpperCase() === selectedScopeName.toUpperCase())) {
-          setSelectedScopeName(loaded[0].name);
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.SCOPES),
+      (snap) => {
+        if (!snap.empty) {
+          const loaded: ScopeDocument[] = snap.docs.map((d) => ({
+            id: d.id,
+            name: d.data().name || d.id,
+            hasSubServices: Boolean(d.data().hasSubServices),
+            subServices: Array.isArray(d.data().subServices) ? d.data().subServices : [],
+            createdAt: d.data().createdAt
+          }));
+          setScopes(loaded);
+          setSelectedScopeName((prev) =>
+            loaded.some((s) => s.name.toUpperCase() === prev.toUpperCase()) ? prev : loaded[0].name
+          );
         }
+      },
+      (err) => {
+        console.warn('[CommissionMatrix] Scopes listener error:', err);
+        setIsLoadingRules(false);
       }
-    });
-    return () => unsub();
-  }, [selectedScopeName]);
-
-  // 2. Listen to Commission Rules
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, COLLECTIONS.COMMISSION_RULES), (snap) => {
-      const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setAllCommissionRules(rules);
-    });
+    );
     return () => unsub();
   }, []);
 
-  // Scope & sub-services resolution
+  // 2. Listen to Commission Rules
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, COLLECTIONS.COMMISSION_RULES),
+      (snap) => {
+        const rules = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setAllCommissionRules(rules);
+        setIsLoadingRules(false);
+      },
+      (err) => {
+        console.warn('[CommissionMatrix] Commission rules listener error:', err);
+        setIsLoadingRules(false);
+      }
+    );
+    return () => unsub();
+  }, []);
+
   const currentScopeObj = useMemo(() => {
     return scopes.find((s) => s.name.toUpperCase() === selectedScopeName.toUpperCase()) || scopes[0];
   }, [scopes, selectedScopeName]);
@@ -125,15 +158,13 @@ export function CommissionMatrix() {
     }
   }, [availableSubServices, selectedSubService]);
 
-  // Derived Doc ID: role_scope_subService
   const ruleDocId = useMemo(() => {
     const r = role.toLowerCase();
-    const s = selectedScopeName.trim().replace(/\s+/g, '_').toLowerCase();
-    const sub = (selectedSubService === 'Standard / None' ? '' : selectedSubService).trim().replace(/\s+/g, '_').toLowerCase();
+    const s = selectedScopeName.trim().replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
+    const sub = (selectedSubService === 'Standard / None' ? '' : selectedSubService).trim().replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
     return sub ? `${r}_${s}_${sub}` : `${r}_${s}`;
   }, [role, selectedScopeName, selectedSubService]);
 
-  // Load matching rule or defaults
   useEffect(() => {
     if (allCommissionRules.length === 0) {
       setSlabs(role === 'Designer' ? DEFAULT_DESIGNER_COMMISSION_SLABS : DEFAULT_SALES_COMMISSION_SLABS);
@@ -148,7 +179,7 @@ export function CommissionMatrix() {
       const roleMatches = String(r.role || '').trim().toLowerCase() === role.toLowerCase();
       const scopeMatches = String(r.scope || r.scopeOfWork || '').trim().toLowerCase() === selectedScopeName.trim().toLowerCase();
       const subMatches = selectedSubService === 'Standard / None'
-        ? !r.subService || r.subService === 'Standard / None'
+        ? !r.subService || r.subService === 'Standard / None' || r.subService === 'Standard'
         : String(r.subService || '').trim().toLowerCase() === selectedSubService.trim().toLowerCase();
 
       return roleMatches && scopeMatches && subMatches;
@@ -165,7 +196,6 @@ export function CommissionMatrix() {
     }
   }, [role, selectedScopeName, selectedSubService, allCommissionRules, ruleDocId]);
 
-  // Edit Slab
   const handleUpdateSlab = (index: number, field: keyof CapacityRow, value: any) => {
     setSlabs((prev) => {
       const next = [...prev];
@@ -192,7 +222,6 @@ export function CommissionMatrix() {
     setStatusNotice({ text: `Reset to standard Solarithm ${role} commission slabs.`, type: 'info' });
   };
 
-  // Save changes
   const handleSaveCommissionRules = async () => {
     try {
       setIsSaving(true);
@@ -226,7 +255,6 @@ export function CommissionMatrix() {
     }
   };
 
-  // Excel Export
   const handleExportExcel = () => {
     const data = slabs.map((s, idx) => ({
       'S.No': idx + 1,
@@ -248,40 +276,347 @@ export function CommissionMatrix() {
     setStatusNotice({ text: `Exported ${fileName} successfully ✓`, type: 'success' });
   };
 
-  // Excel Import
-  const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Universal Multi-Sheet & Matrix Excel Import + Diff Inspection Modal
+  const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const ws = wb.Sheets[wb.SheetNames[0]];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws);
+    try {
+      const parsed = await parsePricingOrCommissionWorkbook(file, {
+        mode: 'commission',
+        knownCategories: STANDARD_CATEGORIES,
+        knownScopes: scopes,
+        fallbackCategory: role,
+        fallbackScope: selectedScopeName,
+        fallbackRole: role
+      });
 
-        if (!rawJson || rawJson.length === 0) {
-          setStatusNotice({ text: 'Spreadsheet has no rows.', type: 'error' });
-          return;
+      // Build existing slab lookup across all /commissionRules
+      const existingSlabMap = new Map<string, { price: number; unit: string; priceType: string }>();
+      allCommissionRules.forEach((rule) => {
+        const ruleRole = String(rule.role || 'Designer').trim().toLowerCase().includes('sale') ? 'sales' : 'designer';
+        const ruleScope = String(rule.scope || rule.scopeOfWork || '').trim().toLowerCase();
+        const rawSub = String(rule.subService || '').trim().toLowerCase();
+        const cleanSub = rawSub === 'standard / none' || rawSub === 'standard' ? '' : rawSub;
+
+        if (Array.isArray(rule.capacityRows)) {
+          rule.capacityRows.forEach((slab: CapacityRow) => {
+            const rangeKey = String(slab.capacityRange || '').trim().toLowerCase().replace(/\s+/g, '');
+            const lookupKey = `${ruleRole}:::${ruleScope}:::${cleanSub}:::${rangeKey}`;
+            existingSlabMap.set(lookupKey, {
+              price: Number(slab.price ?? 0),
+              unit: String(slab.unit || 'KW').toUpperCase(),
+              priceType: slab.priceType || 'Per KW'
+            });
+          });
+        }
+      });
+
+      const existingScopeMap = new Map<string, ScopeDocument>();
+      scopes.forEach((s) => existingScopeMap.set(s.name.trim().toLowerCase(), s));
+
+      const detectedScopeMap = new Map<string, Set<string>>();
+      const touchedRuleKeys = new Set<string>();
+      const newSlabs: ImportSlabDiff[] = [];
+      const modifiedSlabs: ImportSlabDiff[] = [];
+      let identicalCount = 0;
+
+      const uniqueParsedMap = new Map<string, ParsedSlabRecord>();
+      parsed.rows.forEach((row) => {
+        const rowRole = row.role || role;
+        const roleKey = rowRole.toLowerCase();
+        const scopeKey = row.scope.trim().toLowerCase();
+        const cleanSub = row.subService.toLowerCase() === 'standard' ? '' : row.subService.trim().toLowerCase();
+        const rangeKey = row.capacityRange.trim().toLowerCase().replace(/\s+/g, '');
+        const lookupKey = `${roleKey}:::${scopeKey}:::${cleanSub}:::${rangeKey}`;
+        uniqueParsedMap.set(lookupKey, { ...row, role: rowRole });
+      });
+
+      const deduplicatedRows = Array.from(uniqueParsedMap.values());
+
+      deduplicatedRows.forEach((row) => {
+        const rowRole = row.role || role;
+        const roleKey = rowRole.toLowerCase();
+        const scopeKey = row.scope.trim().toLowerCase();
+        const cleanSub = row.subService.toLowerCase() === 'standard' ? '' : row.subService.trim().toLowerCase();
+        const rangeKey = row.capacityRange.trim().toLowerCase().replace(/\s+/g, '');
+        const lookupKey = `${roleKey}:::${scopeKey}:::${cleanSub}:::${rangeKey}`;
+        touchedRuleKeys.add(`${roleKey}:::${scopeKey}:::${cleanSub}`);
+
+        if (!detectedScopeMap.has(row.scope)) {
+          detectedScopeMap.set(row.scope, new Set<string>());
+        }
+        if (row.subService && row.subService.toLowerCase() !== 'standard') {
+          detectedScopeMap.get(row.scope)!.add(row.subService);
         }
 
-        const parsedRows: CapacityRow[] = rawJson.map((row) => ({
-          capacityRange: String(row['Capacity Range'] || row['capacityRange'] || row['Range'] || '1-100 kW'),
-          unit: (row['Unit'] || row['unit'] || 'KW').toUpperCase() === 'MW' ? 'MW' : 'KW',
-          price: Number(row['Rate (INR)'] ?? row['price'] ?? row['Rate'] ?? row['Price'] ?? 0),
-          priceType: String(row['Rate Type'] || row['priceType'] || 'Per KW') as any
-        }));
+        const existing = existingSlabMap.get(lookupKey);
+        if (existing) {
+          if (
+            existing.price === row.price &&
+            existing.priceType === row.priceType &&
+            existing.unit === row.unit
+          ) {
+            identicalCount++;
+          } else {
+            modifiedSlabs.push({
+              category: rowRole,
+              role: rowRole,
+              scope: row.scope,
+              subService: row.subService,
+              capacityRange: row.capacityRange,
+              unit: row.unit,
+              priceType: row.priceType,
+              oldPrice: existing.price,
+              newPrice: row.price,
+              type: 'modified',
+              maxCommission: row.maxCommission
+            });
+          }
+        } else {
+          newSlabs.push({
+            category: rowRole,
+            role: rowRole,
+            scope: row.scope,
+            subService: row.subService,
+            capacityRange: row.capacityRange,
+            unit: row.unit,
+            priceType: row.priceType,
+            newPrice: row.price,
+            type: 'new',
+            maxCommission: row.maxCommission
+          });
+        }
+      });
 
-        setSlabs(parsedRows);
-        setStatusNotice({ text: `Imported ${parsedRows.length} commission slabs from spreadsheet ✓`, type: 'success' });
-      } catch (err: any) {
-        setStatusNotice({ text: `Failed to import spreadsheet: ${err?.message}`, type: 'error' });
-      } finally {
-        if (fileInputRef.current) fileInputRef.current.value = '';
+      const newScopes: { name: string; subServices: string[] }[] = [];
+      detectedScopeMap.forEach((subSet, scopeName) => {
+        const existingScope = existingScopeMap.get(scopeName.trim().toLowerCase());
+        if (!existingScope) {
+          newScopes.push({ name: scopeName, subServices: Array.from(subSet) });
+        } else {
+          const existingSubsLower = new Set((existingScope.subServices || []).map((s) => s.toLowerCase()));
+          const addedSubs = Array.from(subSet).filter((s) => !existingSubsLower.has(s.toLowerCase()));
+          if (addedSubs.length > 0) {
+            newScopes.push({ name: existingScope.name, subServices: addedSubs });
+          }
+        }
+      });
+
+      const report: ImportInspectionReport = {
+        mode: 'commission',
+        totalRowsParsed: deduplicatedRows.length,
+        newCategories: [],
+        newScopes,
+        newSlabs,
+        modifiedSlabs,
+        identicalCount,
+        targetRulesCount: touchedRuleKeys.size,
+        sheetNames: parsed.sheetNames,
+        diagnostics: parsed.diagnostics
+      };
+
+      setInspectionReport(report);
+      setPendingImportRows(deduplicatedRows);
+      setDetectedScopeSubs(detectedScopeMap);
+      setIsInspectionModalOpen(true);
+    } catch (err: any) {
+      console.error('Failed to import commission spreadsheet:', err);
+      setStatusNotice({ text: `Failed to inspect spreadsheet: ${err?.message || 'Invalid workbook'}`, type: 'error' });
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  // Chunked batch commit to /scopes and /commissionRules
+  const handleConfirmCommitImport = async () => {
+    if (!inspectionReport || pendingImportRows.length === 0) return;
+
+    try {
+      setIsCommitting(true);
+      const batchOps: BatchWriteOperation[] = [];
+
+      // 1. Register new scopes & merge newly discovered subServices into /scopes
+      const existingScopeByLower = new Map<string, ScopeDocument>();
+      scopes.forEach((s) => existingScopeByLower.set(s.name.trim().toLowerCase(), s));
+
+      detectedScopeSubs.forEach((subSet, scopeName) => {
+        const existingScope = existingScopeByLower.get(scopeName.trim().toLowerCase());
+        const importedSubs = Array.from(subSet);
+
+        if (!existingScope) {
+          const scopeId = scopeName.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_');
+          batchOps.push({
+            ref: doc(db, COLLECTIONS.SCOPES, scopeId),
+            data: {
+              name: scopeName,
+              hasSubServices: importedSubs.length > 0,
+              subServices: importedSubs,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            }
+          });
+        } else {
+          const currentSubs = existingScope.subServices || [];
+          const currentLower = new Set(currentSubs.map((s) => s.toLowerCase()));
+          const additions = importedSubs.filter((s) => !currentLower.has(s.toLowerCase()));
+          if (additions.length > 0) {
+            const scopeId = existingScope.id || scopeName.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_');
+            batchOps.push({
+              ref: doc(db, COLLECTIONS.SCOPES, scopeId),
+              data: {
+                name: existingScope.name,
+                hasSubServices: true,
+                subServices: [...currentSubs, ...additions],
+                updatedAt: serverTimestamp()
+              }
+            });
+          }
+        }
+      });
+
+      // 2. Group pending rows by (Role + Scope + SubService)
+      const groups = new Map<string, {
+        role: 'Designer' | 'Sales';
+        scope: string;
+        subService: string;
+        maxCommission?: number;
+        rows: CapacityRow[];
+      }>();
+
+      pendingImportRows.forEach((row) => {
+        const rRole = row.role || role;
+        const rKey = rRole.toLowerCase();
+        const sKey = row.scope.trim().toLowerCase();
+        const subKey = (row.subService && row.subService !== 'Standard' && row.subService !== 'Standard / None')
+          ? row.subService.trim().toLowerCase()
+          : '';
+        const groupKey = `${rKey}:::${sKey}:::${subKey}`;
+
+        if (!groups.has(groupKey)) {
+          groups.set(groupKey, {
+            role: rRole,
+            scope: row.scope,
+            subService: (row.subService === 'Standard' || row.subService === 'Standard / None') ? '' : row.subService,
+            maxCommission: row.maxCommission,
+            rows: []
+          });
+        }
+        groups.get(groupKey)!.rows.push({
+          capacityRange: row.capacityRange,
+          unit: row.unit,
+          price: row.price,
+          priceType: row.priceType
+        });
+      });
+
+      // 3. Smart merge commission slabs
+      const updatedRulesLocal = [...allCommissionRules];
+
+      for (const [_, group] of groups.entries()) {
+        const rSlug = group.role.toLowerCase();
+        const sSlug = group.scope.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        const subSlug = group.subService ? group.subService.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_') : '';
+        const docId = subSlug ? `${rSlug}_${sSlug}_${subSlug}` : `${rSlug}_${sSlug}`;
+
+        const existingIdxInAll = updatedRulesLocal.findIndex((r) => {
+          const rId = String(r.id || '').toLowerCase();
+          if (rId === docId.toLowerCase()) return true;
+          const rRoleMatch = String(r.role || 'Designer').trim().toLowerCase().includes('sale') ? 'Sales' : 'Designer';
+          const scopeMatches = String(r.scope || r.scopeOfWork || '').trim().toLowerCase() === group.scope.trim().toLowerCase();
+          const rSub = String(r.subService || '').trim().toLowerCase();
+          const gSub = group.subService.trim().toLowerCase();
+          return rRoleMatch === group.role && scopeMatches && (rSub === gSub || (!rSub && !gSub));
+        });
+
+        const existingRule = existingIdxInAll >= 0 ? updatedRulesLocal[existingIdxInAll] : null;
+        const mergedSlabs: CapacityRow[] = existingRule && Array.isArray(existingRule.capacityRows)
+          ? [...existingRule.capacityRows]
+          : [];
+
+        let groupMutated = !existingRule;
+
+        group.rows.forEach((newSlab) => {
+          const rangeKey = String(newSlab.capacityRange || '').trim().toLowerCase().replace(/\s+/g, '');
+          const existingIdx = mergedSlabs.findIndex(
+            (s) => String(s.capacityRange || '').trim().toLowerCase().replace(/\s+/g, '') === rangeKey
+          );
+
+          if (existingIdx >= 0) {
+            const cur = mergedSlabs[existingIdx];
+            if (
+              Number(cur.price) !== Number(newSlab.price) ||
+              cur.unit !== newSlab.unit ||
+              cur.priceType !== newSlab.priceType
+            ) {
+              mergedSlabs[existingIdx] = {
+                ...cur,
+                price: Number(newSlab.price),
+                unit: newSlab.unit,
+                priceType: newSlab.priceType
+              };
+              groupMutated = true;
+            }
+          } else {
+            mergedSlabs.push(newSlab);
+            groupMutated = true;
+          }
+        });
+
+        if (groupMutated) {
+          const cap = isZeroOrPositive(group.maxCommission)
+            ? Number(group.maxCommission)
+            : isZeroOrPositive(existingRule?.maxCommission)
+            ? Number(existingRule.maxCommission)
+            : group.role === 'Designer'
+            ? 50000
+            : 25000;
+
+          const rulePayload = {
+            role: group.role,
+            scope: group.scope,
+            subService: group.subService,
+            maxCommission: cap,
+            capacityRows: mergedSlabs.map((s) => ({
+              capacityRange: String(s.capacityRange || '').trim(),
+              unit: s.unit || 'KW',
+              price: isZeroOrPositive(s.price) ? Number(s.price) : 0,
+              priceType: s.priceType || 'Per KW'
+            })),
+            updatedAt: serverTimestamp()
+          };
+
+          batchOps.push({
+            ref: doc(db, COLLECTIONS.COMMISSION_RULES, existingRule?.id || docId),
+            data: rulePayload
+          });
+
+          if (existingIdxInAll >= 0) {
+            updatedRulesLocal[existingIdxInAll] = { ...existingRule, ...rulePayload };
+          } else {
+            updatedRulesLocal.push({ id: docId, ...rulePayload });
+          }
+        }
       }
-    };
-    reader.readAsBinaryString(file);
+
+      await commitChunkedFirestoreWrites(batchOps, 450);
+      setAllCommissionRules(updatedRulesLocal);
+
+      setStatusNotice({
+        text: `Commission import committed! Added ${inspectionReport.newSlabs.length} slabs, updated ${inspectionReport.modifiedSlabs.length} rates, auto-registered ${inspectionReport.newScopes.length} scopes. Skipped ${inspectionReport.identicalCount} identical slabs. ✓`,
+        type: 'success'
+      });
+
+      setIsInspectionModalOpen(false);
+      setInspectionReport(null);
+      setPendingImportRows([]);
+      setDetectedScopeSubs(new Map());
+    } catch (err: any) {
+      console.error('Failed to commit commission import:', err);
+      setStatusNotice({ text: `Failed to commit import: ${err?.message}`, type: 'error' });
+    } finally {
+      setIsCommitting(false);
+    }
   };
 
   // Simulated calculation
@@ -289,6 +624,7 @@ export function CommissionMatrix() {
     const rawCap = simUnit === 'MW' ? simCapacity * 1000 : simCapacity;
     let rate = 0;
     let type = 'Per KW';
+    let matchedUnit: CapacityRow['unit'] = 'KW';
 
     for (const slab of slabs) {
       const range = slab.capacityRange.toUpperCase();
@@ -298,6 +634,7 @@ export function CommissionMatrix() {
         if (rawCap >= threshold) {
           rate = slab.price;
           type = slab.priceType;
+          matchedUnit = slab.unit;
           break;
         }
       } else if (range.includes('-')) {
@@ -309,17 +646,22 @@ export function CommissionMatrix() {
         if (rawCap >= minKW && rawCap <= maxKW) {
           rate = slab.price;
           type = slab.priceType;
+          matchedUnit = slab.unit;
           break;
         }
       }
     }
 
     if (rate === 0 && slabs.length > 0) {
-      rate = slabs[slabs.length - 1].price;
-      type = slabs[slabs.length - 1].priceType;
+      const last = slabs[slabs.length - 1];
+      rate = last.price;
+      type = last.priceType;
+      matchedUnit = last.unit;
     }
 
-    const calc = type === 'Fixed' ? rate : rate * (simUnit === 'MW' ? simCapacity : rawCap);
+    const isMwPricing = matchedUnit === 'MW' || String(type || '').toLowerCase().includes('per mw');
+    const multiplier = isMwPricing ? rawCap / 1000 : rawCap;
+    const calc = type === 'Fixed' ? rate : rate * multiplier;
     const cap = maxCommissionCap > 0 ? maxCommissionCap : Infinity;
     const finalVal = Math.min(calc, cap);
 
@@ -344,7 +686,7 @@ export function CommissionMatrix() {
               <button
                 type="button"
                 onClick={() => setRole('Designer')}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   role === 'Designer'
                     ? 'bg-[#D4AF37] text-black shadow-sm'
                     : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
@@ -355,7 +697,7 @@ export function CommissionMatrix() {
               <button
                 type="button"
                 onClick={() => setRole('Sales')}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   role === 'Sales'
                     ? 'bg-[#D4AF37] text-black shadow-sm'
                     : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
@@ -391,40 +733,36 @@ export function CommissionMatrix() {
             <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
               Scope of Work
             </label>
-            <select
+            <SearchableSelect
               value={selectedScopeName}
-              onChange={(e) => setSelectedScopeName(e.target.value)}
-              className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37]"
-            >
-              {scopes.map((s) => (
-                <option key={s.id || s.name} value={s.name}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedScopeName}
+              options={scopes.map((s) => ({ value: s.name, label: s.name }))}
+              searchPlaceholder="Search scope of work..."
+            />
           </div>
 
           {/* Sub-Service Tier */}
           <div>
-            <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
-              Sub-Service Tier
-            </label>
-            <select
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                Sub-Service Tier
+              </label>
+              {isLoadingRules && (
+                <span className="text-[10px] text-amber-500 font-semibold animate-pulse">
+                  Syncing rules...
+                </span>
+              )}
+            </div>
+            <SearchableSelect
               value={selectedSubService}
-              onChange={(e) => setSelectedSubService(e.target.value)}
+              onChange={setSelectedSubService}
               disabled={availableSubServices.length <= 1 && availableSubServices[0] === 'Standard / None'}
-              className="w-full bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white font-semibold focus:outline-none focus:border-[#D4AF37] disabled:opacity-50"
-            >
-              {availableSubServices.map((sub) => (
-                <option key={sub} value={sub}>
-                  {sub}
-                </option>
-              ))}
-            </select>
+              options={availableSubServices.map((sub) => ({ value: sub, label: sub }))}
+              searchPlaceholder="Filter sub-service..."
+            />
           </div>
         </div>
 
-        {/* Status Notice */}
         {statusNotice && (
           <div
             className={`mt-4 p-3 rounded-xl text-xs flex items-center justify-between ${
@@ -445,7 +783,7 @@ export function CommissionMatrix() {
             </div>
             <button
               onClick={() => setStatusNotice(null)}
-              className="text-xs opacity-60 hover:opacity-100 font-bold"
+              className="text-xs opacity-60 hover:opacity-100 font-bold cursor-pointer"
             >
               ✕
             </button>
@@ -474,7 +812,7 @@ export function CommissionMatrix() {
             <button
               type="button"
               onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Excel</span>
@@ -483,7 +821,7 @@ export function CommissionMatrix() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 dark:bg-[#252525] text-gray-700 dark:text-gray-200 hover:text-[#D4AF37] border border-gray-200 dark:border-[#333333] transition-colors cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Import Excel</span>
@@ -499,7 +837,7 @@ export function CommissionMatrix() {
             <button
               type="button"
               onClick={handleResetDefaults}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset 12 Slabs</span>
@@ -509,7 +847,7 @@ export function CommissionMatrix() {
               type="button"
               onClick={handleSaveCommissionRules}
               disabled={isSaving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#D4AF37] hover:bg-[#E5C158] text-black shadow-md shadow-[#D4AF37]/20 transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#D4AF37] hover:bg-[#E5C158] text-black shadow-md shadow-[#D4AF37]/20 transition-all disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{isSaving ? 'Saving...' : 'Save Manual Changes'}</span>
@@ -548,25 +886,31 @@ export function CommissionMatrix() {
                     />
                   </td>
                   <td className="py-2.5 px-4">
-                    <select
+                    <SearchableSelect
+                      compact
+                      className="w-24"
                       value={row.unit}
-                      onChange={(e) => handleUpdateSlab(idx, 'unit', e.target.value)}
-                      className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2 py-1 text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      <option value="KW">kW</option>
-                      <option value="MW">MW</option>
-                    </select>
+                      onChange={(val) => handleUpdateSlab(idx, 'unit', val)}
+                      options={[
+                        { value: 'KW', label: 'kW' },
+                        { value: 'MW', label: 'MW' }
+                      ]}
+                      searchPlaceholder="Unit..."
+                    />
                   </td>
                   <td className="py-2.5 px-4">
-                    <select
+                    <SearchableSelect
+                      compact
+                      className="w-36"
                       value={row.priceType}
-                      onChange={(e) => handleUpdateSlab(idx, 'priceType', e.target.value)}
-                      className="bg-gray-50 dark:bg-[#121212] border border-gray-300 dark:border-[#333333] rounded-lg px-2 py-1 text-xs font-medium text-gray-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      <option value="Per KW">Per kW</option>
-                      <option value="Fixed">Fixed Amount</option>
-                      <option value="Per MW">Per MW</option>
-                    </select>
+                      onChange={(val) => handleUpdateSlab(idx, 'priceType', val)}
+                      options={[
+                        { value: 'Per KW', label: 'Per kW' },
+                        { value: 'Fixed', label: 'Fixed Amount' },
+                        { value: 'Per MW', label: 'Per MW' }
+                      ]}
+                      searchPlaceholder="Rate type..."
+                    />
                   </td>
                   <td className="py-2.5 px-4 text-right">
                     <div className="inline-flex items-center gap-1.5 justify-end">
@@ -586,7 +930,7 @@ export function CommissionMatrix() {
                       type="button"
                       onClick={() => handleRemoveSlabRow(idx)}
                       disabled={slabs.length <= 1}
-                      className="text-gray-400 hover:text-red-500 disabled:opacity-20 transition-colors p-1"
+                      className="text-gray-400 hover:text-red-500 disabled:opacity-20 transition-colors p-1 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -601,7 +945,7 @@ export function CommissionMatrix() {
           <button
             type="button"
             onClick={handleAddSlabRow}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Capacity Tier</span>
@@ -639,14 +983,17 @@ export function CommissionMatrix() {
                 onChange={(e) => setSimCapacity(parseFloat(e.target.value) || 0)}
                 className="w-20 bg-transparent text-xs font-bold text-gray-900 dark:text-white focus:outline-none"
               />
-              <select
+              <SearchableSelect
+                compact
+                className="w-20"
                 value={simUnit}
-                onChange={(e) => setSimUnit(e.target.value as any)}
-                className="bg-transparent text-xs font-semibold text-[#D4AF37] focus:outline-none cursor-pointer"
-              >
-                <option value="KW">kW</option>
-                <option value="MW">MW</option>
-              </select>
+                onChange={(val) => setSimUnit(val as any)}
+                options={[
+                  { value: 'KW', label: 'kW' },
+                  { value: 'MW', label: 'MW' }
+                ]}
+                searchPlaceholder="Unit..."
+              />
             </div>
 
             <div className="bg-[#D4AF37]/10 border border-[#D4AF37]/30 rounded-xl px-4 py-2 text-right">
@@ -670,6 +1017,22 @@ export function CommissionMatrix() {
           </div>
         </div>
       </div>
+
+      {/* Import Inspection & Diff Report Modal */}
+      <ImportInspectionModal
+        isOpen={isInspectionModalOpen}
+        onClose={() => {
+          if (!isCommitting) {
+            setIsInspectionModalOpen(false);
+            setInspectionReport(null);
+            setPendingImportRows([]);
+            setDetectedScopeSubs(new Map());
+          }
+        }}
+        report={inspectionReport}
+        onConfirmCommit={handleConfirmCommitImport}
+        isCommitting={isCommitting}
+      />
     </div>
   );
 }
